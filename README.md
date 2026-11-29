@@ -38,7 +38,7 @@ python hl7_tool.py --selftest   # generate + parse every message type, MLLP loop
 (artifact `HL7TestTool-Setup`) and to [Releases](../../releases) when published.
 
 **Build it yourself** (Windows): install Python 3.8+ (64-bit) and [Inno Setup](https://jrsoftware.org/isdl.php) 6.3+,
-then run `build.bat`. Output: `installer_out\HL7TestTool-Setup-1.0.0.exe`.
+then run `build.bat`. Output: `installer_out\HL7TestTool-Setup-1.0.1.exe`.
 
 The installer (run as administrator):
 

@@ -15,6 +15,20 @@ ORDERS = [("58410-2", "CBC panel"), ("51990-0", "Basic metabolic panel"),
 RESULTS = [("718-7", "Hemoglobin", "g/dL", 13.0, 17.0), ("6690-2", "WBC", "10*3/uL", 4.0, 11.0),
            ("777-3", "Platelets", "10*3/uL", 150, 400), ("2345-7", "Glucose", "mg/dL", 70, 99),
            ("2160-0", "Creatinine", "mg/dL", 0.6, 1.3)]
+# Imaging orders by modality (DICOM modality code -> [(procedure code, description)])
+MODALITIES = {
+    "CT": [("CTHEAD", "CT Head without contrast"), ("CTCHEST", "CT Chest with contrast"), ("CTABD", "CT Abdomen/Pelvis")],
+    "MR": [("MRBRAIN", "MRI Brain with and without contrast"), ("MRLSPINE", "MRI Lumbar Spine"), ("MRKNEE", "MRI Knee")],
+    "US": [("USABD", "US Abdomen complete"), ("USPELV", "US Pelvis"), ("USTHYR", "US Thyroid")],
+    "CR": [("CRCHEST", "XR Chest PA and Lateral"), ("CRHAND", "XR Hand 3 views"), ("CRKNEE", "XR Knee 2 views")],
+    "DX": [("DXCHEST", "DX Chest single view"), ("DXSPINE", "DX Cervical Spine"), ("DXPELV", "DX Pelvis AP")],
+    "MG": [("MGSCRN", "Mammogram screening bilateral"), ("MGDIAG", "Mammogram diagnostic")],
+    "NM": [("NMBONE", "NM Bone scan whole body"), ("NMTHYR", "NM Thyroid scan")],
+    "PT": [("PTCTWB", "PET/CT Whole body")],
+    "XA": [("XACOR", "Coronary angiography")],
+    "RF": [("RFBASW", "Fluoro Barium swallow")],
+}
+_last_modality = [None]
 ADT_EVENTS = {"A01": "Admit", "A02": "Transfer", "A03": "Discharge", "A04": "Register", "A08": "Update"}
 
 def ts(): return dt.datetime.now().strftime("%Y%m%d%H%M%S")
@@ -45,12 +59,21 @@ def gen_adt(trig="A01"):
     return "\r".join([msh(f"ADT^{trig}^ADT_{trig}"), seg("EVN", {1: trig, 2: ts()}), pid(),
                       pv1(discharge=(trig == "A03"))]) + "\r"
 
-def gen_orm():
-    o = random.choice(ORDERS); n = random.randint(100000, 999999); d = random.choice(DOCS)
-    prov = f"{d[0]}^{d[1]}^{d[2]}"
+def pick_modality(modality=None):
+    """Explicit modality if given, else a random one different from the previous order's."""
+    if modality in MODALITIES: m = modality
+    else: m = random.choice([k for k in MODALITIES if k != _last_modality[0]])
+    _last_modality[0] = m
+    return m
+
+def gen_orm(modality=None):
+    m = pick_modality(modality); code, desc = random.choice(MODALITIES[m])
+    n = random.randint(100000, 999999); d = random.choice(DOCS); prov = f"{d[0]}^{d[1]}^{d[2]}"
+    acc = f"ACC{random.randint(1000000, 9999999)}"
     return "\r".join([msh("ORM^O01^ORM_O01"), pid(), pv1("O"),
-                      seg("ORC", {1: "NW", 2: str(n), 9: ts(), 12: prov}),
-                      seg("OBR", {1: "1", 2: str(n), 4: f"{o[0]}^{o[1]}^LN", 7: ts(), 16: prov})]) + "\r"
+                      seg("ORC", {1: "NW", 2: str(n), 5: "SC", 9: ts(), 12: prov}),
+                      seg("OBR", {1: "1", 2: str(n), 4: f"{code}^{desc}^L", 7: ts(), 16: prov,
+                                  18: acc, 19: f"RP{n}", 24: m, 27: f"^^^{ts()}^^R"})]) + "\r"
 
 def gen_oru():
     o = random.choice(ORDERS); n = random.randint(100000, 999999)
@@ -77,9 +100,11 @@ NAMES = {
  "PV1": ("Patient Visit", {1: "Set ID", 2: "Patient Class", 3: "Assigned Location", 7: "Attending Doctor",
          19: "Visit Number", 44: "Admit Date/Time", 45: "Discharge Date/Time"}),
  "ORC": ("Common Order", {1: "Order Control", 2: "Placer Order #", 3: "Filler Order #", 9: "Transaction Date/Time",
-         12: "Ordering Provider"}),
+         5: "Order Status", 12: "Ordering Provider"}),
  "OBR": ("Observation Request", {1: "Set ID", 2: "Placer Order #", 3: "Filler Order #", 4: "Universal Service ID",
-         7: "Observation Date/Time", 16: "Ordering Provider", 22: "Results Report Date/Time", 25: "Result Status"}),
+         7: "Observation Date/Time", 16: "Ordering Provider", 18: "Placer Field 1 (Accession #)",
+         19: "Placer Field 2 (Requested Procedure ID)", 22: "Results Report Date/Time",
+         24: "Diagnostic Serv Sect ID (Modality)", 25: "Result Status", 27: "Quantity/Timing"}),
  "OBX": ("Observation Result", {1: "Set ID", 2: "Value Type", 3: "Observation ID", 5: "Value", 6: "Units",
          7: "Reference Range", 8: "Abnormal Flags", 11: "Result Status", 14: "Observation Date/Time"}),
  "MSA": ("Message Acknowledgment", {1: "Ack Code", 2: "Control ID Acked", 3: "Text Message"}),
@@ -161,9 +186,9 @@ class Listener:
     def stop(self): self.srv.shutdown(); self.srv.server_close()
 
 # ---------- settings (saved to %APPDATA%\\HL7TestTool\\settings.json) ----------
-APP_NAME, APP_VERSION, APP_AUTHOR = "HL7 Test Tool", "1.0", "SP"
+APP_NAME, APP_VERSION, APP_AUTHOR = "HL7 Test Tool", "1.0.1", "SP"
 DEFAULTS = {"host": "127.0.0.1", "port": "2575", "listen_port": "2575", "ack": "AA",
-            "msg_type": "", "theme": "Light", "size": "1000x720"}
+            "msg_type": "", "theme": "Light", "size": "1000x720", "modality": "Random", "regen_on_send": False}
 
 def settings_path():
     d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "HL7TestTool")
@@ -220,7 +245,15 @@ def run_gui():
     r = ttk.Frame(t1); r.pack(fill="x", pady=4)
     typ = ttk.Combobox(r, values=list(GENERATORS), state="readonly", width=22)
     typ.set(S["msg_type"] if S["msg_type"] in GENERATORS else list(GENERATORS)[0]); typ.pack(side="left", padx=4)
-    ttk.Button(r, text="Generate", command=lambda: put(ed, GENERATORS[typ.get()]())).pack(side="left")
+    ttk.Label(r, text="Modality").pack(side="left", padx=(8, 2))
+    mod = ttk.Combobox(r, values=["Random"] + list(MODALITIES), state="readonly", width=8)
+    mod.set(S["modality"] if S["modality"] in MODALITIES else "Random"); mod.pack(side="left", padx=(0, 4))
+    def generate():
+        g = typ.get()
+        return gen_orm(None if mod.get() == "Random" else mod.get()) if g.startswith("ORM") else GENERATORS[g]()
+    ttk.Button(r, text="Generate", command=lambda: put(ed, generate())).pack(side="left")
+    regen = tk.BooleanVar(value=bool(S["regen_on_send"]))
+    ttk.Checkbutton(r, text="New message on each Send", variable=regen).pack(side="left", padx=8)
     ttk.Button(r, text="Decode >", command=lambda: (put(din, ed.get("1.0", "end")), do_decode(), nb.select(t3))).pack(side="left", padx=4)
     r2 = ttk.Frame(t1); r2.pack(fill="x", pady=4)
     host = tk.StringVar(value=S["host"]); port = tk.StringVar(value=S["port"])
@@ -228,7 +261,9 @@ def run_gui():
     ttk.Label(r2, text="Port").pack(side="left", padx=4); ttk.Entry(r2, textvariable=port, width=7).pack(side="left")
     status = ttk.Label(r2, text=""); status.pack(side="right", padx=6)
     def send():
-        persist(); msg = ed.get("1.0", "end")
+        persist()
+        if regen.get(): put(ed, generate())
+        msg = ed.get("1.0", "end")
         try: h, p = host.get().strip(), int(port.get())
         except ValueError: status.config(text="Invalid port"); return
         status.config(text="Sending...")
@@ -277,6 +312,7 @@ def run_gui():
     def persist():
         save_settings({"host": host.get().strip(), "port": port.get().strip(), "listen_port": lport.get().strip(),
                        "ack": ack.get(), "msg_type": typ.get(), "theme": theme_var.get(),
+                       "modality": mod.get(), "regen_on_send": regen.get(),
                        "size": f"{root.winfo_width()}x{root.winfo_height()}"})
     def on_close():
         persist()
