@@ -1,0 +1,21 @@
+# PyInstaller / Inno Setup build output
+build/
+dist/
+installer_out/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editors / OS
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+
+# Code-signing material must never be committed
+*.pfx
+*.p12
