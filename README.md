@@ -6,6 +6,10 @@ A small Windows desktop tool for testing HL7 v2 interfaces: generate realistic t
 receive messages with an automatic ACK, and decode any message field by field. Written in pure Python (standard
 library only, Tkinter GUI) - a single file, [`hl7_tool.py`](hl7_tool.py).
 
+> **Vibe-coded:** the HL7 Test Tool was developed through *vibe coding* - built in conversation with an AI
+> coding assistant, with SP defining the features, testing and deciding every change. See
+> [How it was built](#how-it-was-built).
+
 ## Features
 
 | Tab | What it does |
@@ -54,6 +58,21 @@ User settings survive uninstall. Unsigned installers trigger Windows SmartScreen
 | `installer.iss` | Inno Setup installer script |
 | `build.bat` | Local build: PyInstaller + Inno Setup |
 | `.github/workflows/build.yml` | GitHub Actions: builds the installer on every push |
+
+## How it was built
+
+The HL7 Test Tool was created by **vibe coding**: instead of writing the code by hand, SP described what the tool should
+do in plain language and an AI coding assistant wrote the code in a conversation.
+
+- **SP's part:** the idea and requirements (message types, MLLP send / receive with ACK, decoder, themes, Windows
+  installer), testing and the decision on every change.
+- **The AI assistant's part:** the Python code, the PyInstaller / Inno Setup packaging and the build workflow. Preparing
+  the project for GitHub - README, licence, `.gitignore`, running the built-in self-test before publishing, and the
+  first release - was done with [Claude Code](https://claude.com/claude-code), Anthropic's agentic coding tool.
+
+What this means for you: the tool has a built-in self-test (`python hl7_tool.py --selftest`) and is meant for test
+environments with synthetic data, but it has **not been through an independent code review**. Review it and test it
+against your own interface engine before relying on it. Issues and contributions are welcome.
 
 ## License
 
