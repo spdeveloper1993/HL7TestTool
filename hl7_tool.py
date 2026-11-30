@@ -3,7 +3,7 @@
 Pure standard library (Python 3.8+). Run:  python hl7_tool.py   (GUI)
                                            python hl7_tool.py --selftest
 """
-import datetime as dt, json, os, queue, random, socket, socketserver, sys, threading
+import datetime as dt, json, os, queue, random, re, socket, socketserver, sys, threading
 
 VT, FS, CR = b"\x0b", b"\x1c", b"\r"
 FIRST = ["James", "Mary", "Omar", "Fatima", "Ahmed", "Sara", "John", "Aisha", "Ravi", "Priya"]
@@ -28,6 +28,11 @@ MODALITIES = {
     "XA": [("XACOR", "Coronary angiography")],
     "RF": [("RFBASW", "Fluoro Barium swallow")],
 }
+MODALITY_NAMES = {"CT": "Computed tomography", "MR": "Magnetic resonance", "US": "Ultrasound",
+                  "CR": "Computed radiography", "DX": "Digital radiography", "MG": "Mammography",
+                  "NM": "Nuclear medicine", "PT": "PET", "XA": "X-ray angiography", "RF": "Fluoroscopy"}
+# User-defined modalities: code -> {"name": str, "procedures": [[code, description], ...]}
+CUSTOM_MODALITIES = {}
 _last_modality = [None]
 ADT_EVENTS = {"A01": "Admit", "A02": "Transfer", "A03": "Discharge", "A04": "Register", "A08": "Update"}
 
@@ -41,11 +46,19 @@ def seg(name, d):
 def msh(mtype, ver="2.5.1"):
     return f"MSH|^~\\&|HL7GEN|TESTFAC|RECVAPP|RECVFAC|{ts()}||{mtype}|MSG{ts()}{random.randint(100,999)}|P|{ver}"
 
-def pid():
-    sex = random.choice("MF"); y = random.randint(1940, 2015)
-    dob = f"{y}{random.randint(1,12):02d}{random.randint(1,28):02d}"
-    return seg("PID", {1: "1", 3: f"{random.randint(100000,999999)}^^^HOSP^MR",
-                       5: f"{random.choice(LAST)}^{random.choice(FIRST)}", 7: dob, 8: sex,
+def random_patient():
+    y = random.randint(1940, 2015)
+    return {"mrn": str(random.randint(100000, 999999)), "name": f"{random.choice(LAST)}^{random.choice(FIRST)}",
+            "dob": f"{y}{random.randint(1,12):02d}{random.randint(1,28):02d}", "sex": random.choice("MF")}
+
+def _clean(v):
+    """Remove characters that would break a segment (field separator, line breaks)."""
+    return str(v).replace("|", "").replace("\r", "").replace("\n", "").strip()
+
+def pid(patient=None):
+    p = random_patient()
+    p.update({k: _clean(v) for k, v in (patient or {}).items() if _clean(v)})
+    return seg("PID", {1: "1", 3: f"{p['mrn']}^^^HOSP^MR", 5: p["name"], 7: p["dob"], 8: p["sex"],
                        11: "1 Test St^^Dubai^DU^00000^ARE", 13: f"0{random.randint(500000000,509999999)}"})
 
 def pv1(cls="I", discharge=False):
@@ -55,29 +68,83 @@ def pv1(cls="I", discharge=False):
     if discharge: f[45] = ts()
     return seg("PV1", f)
 
-def gen_adt(trig="A01"):
-    return "\r".join([msh(f"ADT^{trig}^ADT_{trig}"), seg("EVN", {1: trig, 2: ts()}), pid(),
+def gen_adt(trig="A01", patient=None):
+    return "\r".join([msh(f"ADT^{trig}^ADT_{trig}"), seg("EVN", {1: trig, 2: ts()}), pid(patient),
                       pv1(discharge=(trig == "A03"))]) + "\r"
+
+# ---------- modalities (built-in + custom) ----------
+def all_modalities():
+    return list(MODALITIES) + [k for k in CUSTOM_MODALITIES if k not in MODALITIES]
+
+def modality_name(m):
+    return MODALITY_NAMES.get(m) or CUSTOM_MODALITIES.get(m, {}).get("name") or m
+
+def procedures(m):
+    if m in MODALITIES: return MODALITIES[m]
+    ps = [tuple(p) for p in CUSTOM_MODALITIES.get(m, {}).get("procedures", []) if len(p) == 2]
+    return ps or [(f"{m}PROC", f"{modality_name(m)} procedure")]
+
+_CODE_RE = re.compile(r"^[A-Z0-9_]{1,10}$")
+_BAD = set("|^~\\&\r\n")
+
+def add_custom_modality(code, name="", procedure=""):
+    """Add or extend a user-defined modality. procedure is 'CODE^Description' or just 'Description'.
+    Returns the normalised code; raises ValueError with a message for the user if the input can't be used."""
+    code = str(code).strip().upper()
+    if not _CODE_RE.match(code):
+        raise ValueError("Use 1-10 capital letters, digits or _ for the modality code (it goes in OBR-24).")
+    if code in MODALITIES: raise ValueError(f"{code} is already built in. Pick another code.")
+    name = str(name).strip() or code
+    if _BAD & set(name): raise ValueError("The name can't contain | ^ ~ \\ or &.")
+    procedure = str(procedure).strip()
+    pc, pd = procedure.split("^", 1) if "^" in procedure else ("", procedure)
+    pc, pd = pc.strip().upper() or f"{code}PROC", pd.strip() or f"{name} procedure"
+    if _BAD & set(pc + pd):
+        raise ValueError("Write the procedure as CODE^Description, without any other | ^ ~ \\ or &.")
+    entry = CUSTOM_MODALITIES.setdefault(code, {"name": name, "procedures": []})
+    entry["name"] = name
+    if procedure and [pc, pd] not in entry["procedures"]: entry["procedures"].append([pc, pd])
+    return code
+
+def remove_custom_modality(code):
+    CUSTOM_MODALITIES.pop(code, None)
+    if _last_modality[0] == code: _last_modality[0] = None
+
+def load_custom_modalities(data):
+    """Load saved custom modalities, skipping anything malformed."""
+    CUSTOM_MODALITIES.clear()
+    if not isinstance(data, dict): return
+    for code, v in data.items():
+        try:
+            c = add_custom_modality(code, v.get("name", ""))
+            for pc, pd in v.get("procedures", []): add_custom_modality(c, v.get("name", ""), f"{pc}^{pd}")
+        except (ValueError, TypeError, AttributeError):
+            CUSTOM_MODALITIES.pop(str(code).strip().upper(), None)
 
 def pick_modality(modality=None):
     """Explicit modality if given, else a random one different from the previous order's."""
-    if modality in MODALITIES: m = modality
-    else: m = random.choice([k for k in MODALITIES if k != _last_modality[0]])
+    if modality in MODALITIES or modality in CUSTOM_MODALITIES: m = modality
+    else:
+        ms = all_modalities()
+        m = random.choice([k for k in ms if k != _last_modality[0]] or ms)
     _last_modality[0] = m
     return m
 
-def gen_orm(modality=None):
-    m = pick_modality(modality); code, desc = random.choice(MODALITIES[m])
+def gen_orm(modality=None, patient=None, procedure=None, accession=None):
+    """ORM^O01 imaging order. modality=None picks a random one (never the previous order's).
+    procedure=(code, description) or None for a random procedure of that modality."""
+    m = pick_modality(modality)
+    code, desc = procedure if procedure else random.choice(procedures(m))
     n = random.randint(100000, 999999); d = random.choice(DOCS); prov = f"{d[0]}^{d[1]}^{d[2]}"
-    acc = f"ACC{random.randint(1000000, 9999999)}"
-    return "\r".join([msh("ORM^O01^ORM_O01"), pid(), pv1("O"),
+    acc = _clean(accession or "") or f"ACC{random.randint(1000000, 9999999)}"
+    return "\r".join([msh("ORM^O01^ORM_O01"), pid(patient), pv1("O"),
                       seg("ORC", {1: "NW", 2: str(n), 5: "SC", 9: ts(), 12: prov}),
                       seg("OBR", {1: "1", 2: str(n), 4: f"{code}^{desc}^L", 7: ts(), 16: prov,
                                   18: acc, 19: f"RP{n}", 24: m, 27: f"^^^{ts()}^^R"})]) + "\r"
 
-def gen_oru():
+def gen_oru(patient=None):
     o = random.choice(ORDERS); n = random.randint(100000, 999999)
-    segs = [msh("ORU^R01^ORU_R01"), pid(), pv1("O"), seg("ORC", {1: "RE", 2: str(n)}),
+    segs = [msh("ORU^R01^ORU_R01"), pid(patient), pv1("O"), seg("ORC", {1: "RE", 2: str(n)}),
             seg("OBR", {1: "1", 2: str(n), 3: str(n + 1), 4: f"{o[0]}^{o[1]}^LN", 7: ts(), 22: ts(), 25: "F"})]
     for i, (code, name, unit, lo, hi) in enumerate(random.sample(RESULTS, 3), 1):
         v = round(random.uniform(lo * 0.8, hi * 1.2), 1)
@@ -86,8 +153,9 @@ def gen_oru():
                                 7: f"{lo}-{hi}", 8: flag, 11: "F", 14: ts()}))
     return "\r".join(segs) + "\r"
 
+ORM_KEY, ORU_KEY = "ORM^O01 (Order)", "ORU^R01 (Result)"
 GENERATORS = {f"ADT^{k} ({v})": (lambda k=k: gen_adt(k)) for k, v in ADT_EVENTS.items()}
-GENERATORS.update({"ORM^O01 (Order)": gen_orm, "ORU^R01 (Result)": gen_oru})
+GENERATORS.update({ORM_KEY: gen_orm, ORU_KEY: gen_oru})
 
 # ---------- parse / decode ----------
 NAMES = {
@@ -121,6 +189,14 @@ def parse(text):
         parts = l.split(fs)
         out.append((parts[0], ["MSH", fs] + parts[1:] if parts[0] == "MSH" else parts))
     return out, seps
+
+def field(text, name, n):
+    """First value of NAME-n in a message, or '' (e.g. field(msg, 'OBR', 24) -> modality)."""
+    try:
+        for s, f in parse(text)[0]:
+            if s == name: return f[n] if len(f) > n else ""
+    except ValueError: pass
+    return ""
 
 def decode(text):
     try: segs, seps = parse(text)
@@ -186,9 +262,10 @@ class Listener:
     def stop(self): self.srv.shutdown(); self.srv.server_close()
 
 # ---------- settings (saved to %APPDATA%\\HL7TestTool\\settings.json) ----------
-APP_NAME, APP_VERSION, APP_AUTHOR = "HL7 Test Tool", "1.0.1", "SP"
+APP_NAME, APP_VERSION, APP_AUTHOR = "HL7 Test Tool", "1.1.0", "SP"
 DEFAULTS = {"host": "127.0.0.1", "port": "2575", "listen_port": "2575", "ack": "AA",
-            "msg_type": "", "theme": "Light", "size": "1000x720", "modality": "Random", "regen_on_send": False}
+            "msg_type": ORM_KEY, "theme": "Light", "size": "1100x780", "modality": "Random",
+            "regen_on_send": False, "custom_modalities": {}}
 
 def settings_path():
     d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "HL7TestTool")
@@ -205,19 +282,35 @@ def save_settings(s):
         with open(settings_path(), "w", encoding="utf-8") as f: json.dump(s, f, indent=2)
     except Exception: pass
 
-THEMES = {"Light": dict(bg="#f0f0f0", fg="#000000", tbg="#ffffff", tfg="#000000", sel="#cce4f7", btn="#e1e1e1"),
-          "Dark": dict(bg="#1e1e1e", fg="#e6e6e6", tbg="#252526", tfg="#d4d4d4", sel="#264f78", btn="#3c3c3c")}
+# Colours: window/text plus the flow picture (box, active box, arrow, status ok/busy/error)
+THEMES = {"Light": dict(bg="#f0f0f0", fg="#000000", tbg="#ffffff", tfg="#000000", sel="#cce4f7", btn="#e1e1e1",
+                        box="#ffffff", boxln="#b4b2a9", boxsub="#5f5e5a", act="#eeedfe", actln="#534ab7",
+                        actfg="#3c3489", line="#888780", ok="#3b6d11", busy="#854f0b", err="#a32d2d"),
+          "Dark": dict(bg="#1e1e1e", fg="#e6e6e6", tbg="#252526", tfg="#d4d4d4", sel="#264f78", btn="#3c3c3c",
+                       box="#2d2d30", boxln="#5f5e5a", boxsub="#b4b2a9", act="#3c3489", actln="#afa9ec",
+                       actfg="#eeedfe", line="#888780", ok="#97c459", busy="#ef9f27", err="#f09595")}
+
+# Flow picture: (title, subtitle, message kind the box selects when clicked)
+FLOW = [("HIS", "ADT patient", "ADT"), ("RIS", "ORM order", "ORM"), ("Worklist", "MWL broker", "ORM"),
+        ("Modality", "Scanner", "ORM"), ("PACS", "ORU report", "ORU")]
+FLOW_ARROW = {"ADT": 0, "ORM": 1, "ORU": 3}   # which arrow carries each message kind
+FLOW_ACTIVE = {"ADT": (0, 1), "ORM": (1, 2), "ORU": (3, 4)}
 
 # ---------- GUI ----------
 def run_gui():
     import tkinter as tk
     from tkinter import ttk, messagebox
     S = load_settings()
+    load_custom_modalities(S.get("custom_modalities"))
     root = tk.Tk(); root.title(f"{APP_NAME} v{APP_VERSION}")
     try: root.geometry(S["size"])
     except Exception: root.geometry(DEFAULTS["size"])
+    root.minsize(900, 640)
     nb = ttk.Notebook(root); nb.pack(fill="both", expand=True, padx=6, pady=6)
-    q = queue.Queue(); mono = ("Consolas", 10); state = {"listener": None, "last": ""}; texts = []
+    q = queue.Queue(); mono = ("Consolas", 10); texts = []
+    state = {"listener": None, "last": "", "label": "", "status": "", "level": "", "auto_acc": ""}
+    theme_var = tk.StringVar(value=S["theme"] if S["theme"] in THEMES else "Light")
+    colors = lambda: THEMES.get(theme_var.get(), THEMES["Light"])
 
     def apply_theme(name):
         c = THEMES.get(name, THEMES["Light"]); st = ttk.Style(); st.theme_use("clam")
@@ -229,10 +322,18 @@ def run_gui():
         st.configure("TCombobox", fieldbackground=c["tbg"], foreground=c["tfg"], background=c["btn"], arrowcolor=c["fg"])
         st.map("TCombobox", fieldbackground=[("readonly", c["tbg"])], foreground=[("readonly", c["tfg"])])
         st.configure("TScrollbar", background=c["btn"], troughcolor=c["bg"])
+        st.configure("TLabelframe", background=c["bg"], bordercolor=c["boxln"])
+        st.configure("TLabelframe.Label", background=c["bg"], foreground=c["fg"], font=("Segoe UI", 10, "bold"))
+        st.configure("TCheckbutton", background=c["bg"], foreground=c["fg"])
+        st.map("TCheckbutton", background=[("active", c["bg"])])
+        st.configure("Step.TLabel", font=("Segoe UI", 10, "bold"))
+        st.configure("Hint.TLabel", foreground=c["boxsub"])
+        st.configure("Err.TLabel", foreground=c["err"])
         root.configure(bg=c["bg"])
         for k, v in (("background", c["tbg"]), ("foreground", c["tfg"]), ("selectBackground", c["sel"]), ("selectForeground", c["tfg"])):
             root.option_add(f"*TCombobox*Listbox.{k}", v)
         for t in texts: t.config(bg=c["tbg"], fg=c["tfg"], insertbackground=c["tfg"], selectbackground=c["sel"])
+        draw_flow()
 
     def box(parent, h=10):
         f = ttk.Frame(parent); t = tk.Text(f, font=mono, wrap="none", height=h); texts.append(t)
@@ -240,43 +341,198 @@ def run_gui():
         t.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y"); return f, t
     def put(t, s): t.delete("1.0", "end"); t.insert("1.0", s.replace("\r", "\n"))
 
-    # Tab 1: generate & send
-    t1 = ttk.Frame(nb); nb.add(t1, text="Generate & Send")
-    r = ttk.Frame(t1); r.pack(fill="x", pady=4)
-    typ = ttk.Combobox(r, values=list(GENERATORS), state="readonly", width=22)
-    typ.set(S["msg_type"] if S["msg_type"] in GENERATORS else list(GENERATORS)[0]); typ.pack(side="left", padx=4)
-    ttk.Label(r, text="Modality").pack(side="left", padx=(8, 2))
-    mod = ttk.Combobox(r, values=["Random"] + list(MODALITIES), state="readonly", width=8)
-    mod.set(S["modality"] if S["modality"] in MODALITIES else "Random"); mod.pack(side="left", padx=(0, 4))
-    def generate():
+    # ===== Tab 1: Order flow =====
+    t1 = ttk.Frame(nb, padding=(8, 6)); nb.add(t1, text="Order flow")
+
+    # -- flow picture: HIS -> RIS -> Worklist -> Modality -> PACS
+    cv = tk.Canvas(t1, height=114, highlightthickness=0); cv.pack(fill="x", pady=(0, 6))
+    def kind():
         g = typ.get()
-        return gen_orm(None if mod.get() == "Random" else mod.get()) if g.startswith("ORM") else GENERATORS[g]()
-    ttk.Button(r, text="Generate", command=lambda: put(ed, generate())).pack(side="left")
-    regen = tk.BooleanVar(value=bool(S["regen_on_send"]))
-    ttk.Checkbutton(r, text="New message on each Send", variable=regen).pack(side="left", padx=8)
-    ttk.Button(r, text="Decode >", command=lambda: (put(din, ed.get("1.0", "end")), do_decode(), nb.select(t3))).pack(side="left", padx=4)
-    r2 = ttk.Frame(t1); r2.pack(fill="x", pady=4)
+        return "ORM" if g.startswith("ORM") else "ORU" if g.startswith("ORU") else "ADT"
+    def draw_flow(*_):
+        c = colors(); cv.delete("all"); cv.config(bg=c["bg"])
+        w = max(cv.winfo_width(), 700); n = len(FLOW); gap = 34; bw = (w - 8 - gap * (n - 1)) / n
+        y0, bh = 30, 46; k = kind(); act = FLOW_ACTIVE[k]; arrow = FLOW_ARROW[k]
+        for i, (title, sub, target) in enumerate(FLOW):
+            x0 = 4 + i * (bw + gap); on = i in act; tag = f"node{i}"
+            cv.create_rectangle(x0, y0, x0 + bw, y0 + bh, fill=c["act"] if on else c["box"],
+                                outline=c["actln"] if on else c["boxln"], width=2 if on else 1, tags=tag)
+            cv.create_text(x0 + bw / 2, y0 + 16, text=title, font=("Segoe UI", 10, "bold"),
+                           fill=c["actfg"] if on else c["fg"], tags=tag)
+            room = max(8, int(bw / 7))
+            sub = sub if len(sub) <= room else sub[:room - 1] + "…"
+            cv.create_text(x0 + bw / 2, y0 + 33, text=sub, font=("Segoe UI", 9),
+                           fill=c["actfg"] if on else c["boxsub"], tags=tag)
+            cv.tag_bind(tag, "<Button-1>", lambda e, t=target: select_kind(t))
+            cv.tag_bind(tag, "<Enter>", lambda e: cv.config(cursor="hand2"))
+            cv.tag_bind(tag, "<Leave>", lambda e: cv.config(cursor=""))
+            if i < n - 1:
+                ax0, ax1, ay = x0 + bw + 2, x0 + bw + gap - 2, y0 + bh / 2
+                hot = i == arrow
+                cv.create_line(ax0, ay, ax1, ay, arrow="last", width=2 if hot else 1,
+                               fill=c["actln"] if hot else c["line"])
+                if hot:
+                    mid = (ax0 + ax1) / 2
+                    cv.create_text(mid, y0 - 12, text=state["label"], font=("Segoe UI", 9, "bold"), fill=c["actfg"]
+                                   if theme_var.get() == "Dark" else c["actln"])
+                    if state["status"]:
+                        cv.create_text(mid, y0 + bh + 14, text=state["status"], font=("Segoe UI", 9, "bold"),
+                                       fill=c.get(state["level"], c["fg"]))
+        cv.create_text(w - 4, 104, text="Click a system to pick its message type", anchor="e",
+                       font=("Segoe UI", 8), fill=c["boxsub"])
+    cv.bind("<Configure>", draw_flow)
+
+    # -- step 1 (patient) and step 2 (order), side by side
+    panels = ttk.Frame(t1); panels.pack(fill="x")
+    panels.columnconfigure(0, weight=1, uniform="p"); panels.columnconfigure(1, weight=1, uniform="p")
+    pf = ttk.LabelFrame(panels, text="1  Patient", padding=(10, 6)); pf.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+    of = ttk.LabelFrame(panels, text="2  Order", padding=(10, 6)); of.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+    pv = {k: tk.StringVar() for k in ("mrn", "name", "dob", "sex")}
+    for r_, (lbl, key, wdg) in enumerate((("MRN", "mrn", "e"), ("Name (Last^First)", "name", "e"),
+                                          ("DOB (YYYYMMDD)", "dob", "e"), ("Sex", "sex", "c"))):
+        ttk.Label(pf, text=lbl).grid(row=r_, column=0, sticky="w", pady=2)
+        w_ = (ttk.Entry(pf, textvariable=pv[key]) if wdg == "e" else
+              ttk.Combobox(pf, textvariable=pv[key], values=["M", "F", "O", "U"], state="readonly", width=4))
+        w_.grid(row=r_, column=1, sticky="ew" if wdg == "e" else "w", pady=2, padx=(8, 0))
+    pf.columnconfigure(1, weight=1)
+    def random_pat():
+        for k, v in random_patient().items(): pv[k].set(v)
+    ttk.Button(pf, text="Random patient", command=random_pat).grid(row=4, column=1, sticky="w", pady=(6, 0), padx=(8, 0))
+    random_pat()
+
+    def mod_label(m): return f"{m} - {modality_name(m)}" + ("  (custom)" if m in CUSTOM_MODALITIES else "")
+    def mod_values(): return ["Random"] + [mod_label(m) for m in all_modalities()]
+    def mod_code():
+        v = mod.get().split(" ")[0]
+        return None if v == "Random" else v
+    ttk.Label(of, text="Modality").grid(row=0, column=0, sticky="w", pady=2)
+    mrow = ttk.Frame(of); mrow.grid(row=0, column=1, sticky="ew", pady=2, padx=(8, 0)); mrow.columnconfigure(0, weight=1)
+    mod = ttk.Combobox(mrow, values=mod_values(), state="readonly"); mod.grid(row=0, column=0, sticky="ew")
+    saved = S.get("modality")
+    mod.set(mod_label(saved) if saved in all_modalities() else "Random")
+    ttk.Button(mrow, text="+ Custom", width=9, command=lambda: toggle_custom(True)).grid(row=0, column=1, padx=(6, 0))
+    ttk.Label(of, text="Procedure").grid(row=1, column=0, sticky="w", pady=2)
+    proc = ttk.Combobox(of, state="readonly"); proc.grid(row=1, column=1, sticky="ew", pady=2, padx=(8, 0))
+    acc_var = tk.StringVar()
+    ttk.Label(of, text="Accession #").grid(row=2, column=0, sticky="w", pady=2)
+    ttk.Entry(of, textvariable=acc_var).grid(row=2, column=1, sticky="ew", pady=2, padx=(8, 0))
+    ttk.Label(of, text="Leave blank or as generated for a new number on each order", style="Hint.TLabel"
+              ).grid(row=3, column=1, sticky="w", padx=(8, 0))
+    of.columnconfigure(1, weight=1)
+    def refresh_procs(*_):
+        m = mod_code()
+        proc.config(values=["Random procedure"] + ([f"{c} - {d}" for c, d in procedures(m)] if m else []))
+        proc.set("Random procedure")
+        state["label"] = f"ORM^O01 · {m}" if (m and kind() == "ORM") else state["label"]; draw_flow()
+    def order_changed(*_):
+        if kind() == "ORM": generate()
+    mod.bind("<<ComboboxSelected>>", lambda e: (refresh_procs(), order_changed()))
+    proc.bind("<<ComboboxSelected>>", order_changed)
+    def proc_choice():
+        m = mod_code(); v = proc.get()
+        if not m or v == "Random procedure": return None
+        return next(((c, d) for c, d in procedures(m) if v == f"{c} - {d}"), None)
+
+    # -- custom modality editor (shown by "+ Custom")
+    cust_holder = ttk.Frame(t1); cust_holder.pack(fill="x")
+    cf = ttk.LabelFrame(cust_holder, text="Custom modality", padding=(10, 6))
+    cv_code, cv_name, cv_proc = tk.StringVar(), tk.StringVar(), tk.StringVar()
+    crow = ttk.Frame(cf); crow.pack(fill="x")
+    for lbl, var, wd in (("Code", cv_code, 8), ("Name", cv_name, 24), ("Procedure (CODE^Description)", cv_proc, 30)):
+        ttk.Label(crow, text=lbl).pack(side="left", padx=(0, 4))
+        ttk.Entry(crow, textvariable=var, width=wd).pack(side="left", padx=(0, 12))
+    ttk.Button(crow, text="Save", command=lambda: save_custom()).pack(side="left")
+    ttk.Button(crow, text="Close", command=lambda: toggle_custom(False)).pack(side="left", padx=4)
+    crow2 = ttk.Frame(cf); crow2.pack(fill="x", pady=(6, 0))
+    cerr = ttk.Label(crow2, text="", style="Hint.TLabel"); cerr.pack(side="left")
+    ttk.Button(crow2, text="Delete selected custom modality", command=lambda: delete_custom()).pack(side="right")
+    for var in (cv_code, cv_name, cv_proc):
+        var.trace_add("write", lambda *_: cerr.config(text="", style="Hint.TLabel"))
+    def toggle_custom(show):
+        if show: cf.pack(fill="x", pady=(6, 0)); cerr.config(
+            text="Saved custom modalities appear in the Modality list and are kept with your settings.", style="Hint.TLabel")
+        else: cf.pack_forget(); cust_holder.configure(height=1)
+    def save_custom():
+        try: code = add_custom_modality(cv_code.get(), cv_name.get(), cv_proc.get())
+        except ValueError as e: cerr.config(text=str(e), style="Err.TLabel"); return
+        mod.config(values=mod_values()); mod.set(mod_label(code)); refresh_procs(); persist()
+        cv_proc.set(""); order_changed()
+        n = len(CUSTOM_MODALITIES[code]["procedures"])
+        cerr.config(text=f"Saved {code}. It has {n} procedure{'s' if n != 1 else ''}; save again with another "
+                         "procedure to add more.", style="Hint.TLabel")
+    def delete_custom():
+        m = mod_code()
+        if m not in CUSTOM_MODALITIES:
+            cerr.config(text="Pick a custom modality in the Modality list first. Built-in ones can't be deleted.",
+                        style="Err.TLabel"); return
+        if not messagebox.askyesno("Delete custom modality", f"Delete {m} ({modality_name(m)}) and its procedures?"):
+            return
+        remove_custom_modality(m); mod.config(values=mod_values()); mod.set("Random"); refresh_procs(); persist()
+        order_changed()
+        cerr.config(text=f"Deleted {m}.", style="Hint.TLabel")
+
+    # -- step 3: send bar
+    sb_ = ttk.Frame(t1, padding=(0, 8, 0, 4)); sb_.pack(fill="x")
+    ttk.Label(sb_, text="3  Send", style="Step.TLabel").pack(side="left", padx=(0, 10))
+    typ = ttk.Combobox(sb_, values=list(GENERATORS), state="readonly", width=20)
+    typ.set(S["msg_type"] if S["msg_type"] in GENERATORS else ORM_KEY); typ.pack(side="left")
     host = tk.StringVar(value=S["host"]); port = tk.StringVar(value=S["port"])
-    ttk.Label(r2, text="Host").pack(side="left", padx=4); ttk.Entry(r2, textvariable=host, width=18).pack(side="left")
-    ttk.Label(r2, text="Port").pack(side="left", padx=4); ttk.Entry(r2, textvariable=port, width=7).pack(side="left")
-    status = ttk.Label(r2, text=""); status.pack(side="right", padx=6)
+    ttk.Label(sb_, text="Host").pack(side="left", padx=(10, 4)); ttk.Entry(sb_, textvariable=host, width=15).pack(side="left")
+    ttk.Label(sb_, text="Port").pack(side="left", padx=(8, 4)); ttk.Entry(sb_, textvariable=port, width=6).pack(side="left")
+    ttk.Button(sb_, text="Generate", command=lambda: generate()).pack(side="left", padx=(10, 0))
+    ttk.Button(sb_, text="Send", command=lambda: send()).pack(side="left", padx=4)
+    regen = tk.BooleanVar(value=bool(S["regen_on_send"]))
+    ttk.Checkbutton(sb_, text="New message on each Send", variable=regen).pack(side="left", padx=6)
+    ttk.Button(sb_, text="Decode", command=lambda: (put(din, ed.get("1.0", "end")), do_decode(), nb.select(t3))
+               ).pack(side="left")
+    def set_status(text, level=""):   # shown under the active arrow in the flow picture
+        state["status"], state["level"] = text, level; draw_flow()
+
+    # -- message and ACK, side by side
+    pw = ttk.PanedWindow(t1, orient="horizontal"); pw.pack(fill="both", expand=True)
+    lf = ttk.Frame(pw); rf = ttk.Frame(pw); pw.add(lf, weight=3); pw.add(rf, weight=2)
+    ttk.Label(lf, text="HL7 message (editable)").pack(anchor="w"); f, ed = box(lf, 12); f.pack(fill="both", expand=True)
+    ttk.Label(rf, text="Response / ACK").pack(anchor="w"); f, resp = box(rf, 12); f.pack(fill="both", expand=True, padx=(6, 0))
+
+    def select_kind(k):
+        if k == kind(): return
+        typ.set(ORM_KEY if k == "ORM" else ORU_KEY if k == "ORU" else list(GENERATORS)[0]); generate()
+    def generate():
+        g = typ.get(); p = {k: v.get() for k, v in pv.items()}
+        if not p["mrn"].strip() or not p["name"].strip(): random_pat(); p = {k: v.get() for k, v in pv.items()}
+        if g.startswith("ORM"):
+            typed = acc_var.get().strip()
+            acc = typed if typed and typed != state["auto_acc"] else f"ACC{random.randint(1000000, 9999999)}"
+            if acc != typed: state["auto_acc"] = acc; acc_var.set(acc)
+            msg = gen_orm(mod_code(), p, proc_choice(), acc)
+            m = _last_modality[0]; state["label"] = f"ORM^O01 · {m}"
+            FLOW[3] = ("Modality", f"{m} - {modality_name(m)}"[:26], "ORM")
+        elif g.startswith("ORU"): msg = gen_oru(p); state["label"] = "ORU^R01"
+        else:
+            trig = g.split("^")[1].split(" ")[0]; msg = gen_adt(trig, p); state["label"] = f"ADT^{trig}"
+        put(ed, msg); resp.delete("1.0", "end"); set_status("Ready", "")
+        return msg
+    typ.bind("<<ComboboxSelected>>", lambda e: generate())
+
     def send():
         persist()
-        if regen.get(): put(ed, generate())
+        if regen.get(): generate()
         msg = ed.get("1.0", "end")
         try: h, p = host.get().strip(), int(port.get())
-        except ValueError: status.config(text="Invalid port"); return
-        status.config(text="Sending...")
+        except ValueError: set_status("Invalid port", "err"); return
+        m = field(msg, "OBR", 24) if kind() == "ORM" else ""
+        if m: state["label"] = f"ORM^O01 · {m}"
+        set_status("Sending…", "busy")
         def work():
-            try: q.put(lambda: (put(resp, mllp_send(h, p, msg)), status.config(text="Sent OK")))
-            except Exception as e: q.put(lambda e=e: (put(resp, f"ERROR: {e}"), status.config(text="Failed")))
+            try:
+                r = mllp_send(h, p, msg); code = field(r, "MSA", 1) or "?"
+                ok = code in ("AA", "CA")
+                q.put(lambda: (put(resp, r), set_status(f"ACK {code}", "ok" if ok else "err")))
+            except Exception as e:
+                q.put(lambda e=e: (put(resp, f"ERROR: {e}"), set_status("Not delivered", "err")))
         threading.Thread(target=work, daemon=True).start()
-    ttk.Button(r2, text="Send (MLLP)", command=send).pack(side="left", padx=8)
-    ttk.Label(t1, text="Message (editable)").pack(anchor="w"); f, ed = box(t1, 14); f.pack(fill="both", expand=True)
-    ttk.Label(t1, text="Response / ACK").pack(anchor="w"); f, resp = box(t1, 6); f.pack(fill="both", expand=True)
-    put(ed, gen_adt("A01"))
 
-    # Tab 2: listener
+    # ===== Tab 2: listener =====
     t2 = ttk.Frame(nb); nb.add(t2, text="Receive (Listener)")
     r = ttk.Frame(t2); r.pack(fill="x", pady=4)
     lport = tk.StringVar(value=S["listen_port"]); ack = tk.StringVar(value=S["ack"])
@@ -285,7 +541,8 @@ def run_gui():
     lstat = ttk.Label(r, text="Stopped"); lstat.pack(side="right", padx=6)
     def on_msg(addr, msg, a):
         state["last"] = msg
-        q.put(lambda: (log.insert("end", f"=== {dt.datetime.now():%H:%M:%S} from {addr} ===\n{msg.replace(chr(13), chr(10))}\n--- ACK sent ---\n{a.replace(chr(13), chr(10))}\n"), log.see("end")))
+        m = field(msg, "OBR", 24); extra = f" (modality {m})" if m and field(msg, "MSH", 9).startswith("ORM") else ""
+        q.put(lambda: (log.insert("end", f"=== {dt.datetime.now():%H:%M:%S} from {addr}{extra} ===\n{msg.replace(chr(13), chr(10))}\n--- ACK sent ---\n{a.replace(chr(13), chr(10))}\n"), log.see("end")))
     def toggle():
         if state["listener"]:
             state["listener"].stop(); state["listener"] = None; btn.config(text="Start"); lstat.config(text="Stopped")
@@ -299,7 +556,7 @@ def run_gui():
     ttk.Button(r, text="Clear", command=lambda: log.delete("1.0", "end")).pack(side="left", padx=4)
     f, log = box(t2, 30); f.pack(fill="both", expand=True)
 
-    # Tab 3: decode
+    # ===== Tab 3: decode =====
     t3 = ttk.Frame(nb); nb.add(t3, text="Decode")
     ttk.Label(t3, text="Paste HL7 message").pack(anchor="w"); f, din = box(t3, 10); f.pack(fill="both", expand=True)
     def do_decode(): put(dout, decode(din.get("1.0", "end")))
@@ -312,7 +569,8 @@ def run_gui():
     def persist():
         save_settings({"host": host.get().strip(), "port": port.get().strip(), "listen_port": lport.get().strip(),
                        "ack": ack.get(), "msg_type": typ.get(), "theme": theme_var.get(),
-                       "modality": mod.get(), "regen_on_send": regen.get(),
+                       "modality": mod_code() or "Random", "regen_on_send": regen.get(),
+                       "custom_modalities": CUSTOM_MODALITIES,
                        "size": f"{root.winfo_width()}x{root.winfo_height()}"})
     def on_close():
         persist()
@@ -323,7 +581,6 @@ def run_gui():
     root.protocol("WM_DELETE_WINDOW", on_close)
 
     # Menu bar: File / View > Themes > Light, Dark / Help > About
-    theme_var = tk.StringVar(value=S["theme"] if S["theme"] in THEMES else "Light")
     mb = tk.Menu(root)
     fm = tk.Menu(mb, tearoff=0); fm.add_command(label="Exit", command=on_close); mb.add_cascade(label="File", menu=fm)
     vm = tk.Menu(mb, tearoff=0); tm = tk.Menu(vm, tearoff=0)
@@ -334,12 +591,28 @@ def run_gui():
     hm.add_command(label="About", command=lambda: messagebox.showinfo(
         f"About {APP_NAME}", f"{APP_NAME}\nVersion {APP_VERSION}\nDeveloped by {APP_AUTHOR}"))
     mb.add_cascade(label="Help", menu=hm); root.config(menu=mb)
-    apply_theme(theme_var.get())
+
+    refresh_procs(); generate(); apply_theme(theme_var.get())
+    if "--demo-custom" in sys.argv: toggle_custom(True)
     poll(); root.mainloop()
 
 def selftest():
     for k, g in GENERATORS.items():
         m = g(); parse(m); print(f"OK generate+parse {k}")
+    mods = [field(gen_orm(), "OBR", 24) for _ in range(20)]
+    assert all(a != b for a, b in zip(mods, mods[1:])), "consecutive random orders repeated a modality"
+    print("OK random modality differs between consecutive orders")
+    saved = dict(CUSTOM_MODALITIES)
+    try:
+        c = add_custom_modality("zz9", "Test modality", "ZZPROC^Test procedure")
+        msg = gen_orm(c, {"mrn": "123456", "name": "Test^Pat", "dob": "19800101", "sex": "F"}, accession="ACC1")
+        assert field(msg, "OBR", 24) == "ZZ9" and field(msg, "OBR", 4) == "ZZPROC^Test procedure^L"
+        assert field(msg, "OBR", 18) == "ACC1" and field(msg, "PID", 5) == "Test^Pat"
+        for bad in ("CT", "A|B", "WAYTOOLONGCODE"):
+            try: add_custom_modality(bad); raise AssertionError(f"accepted bad code {bad}")
+            except ValueError: pass
+        print("OK custom modality")
+    finally: CUSTOM_MODALITIES.clear(); CUSTOM_MODALITIES.update(saved)
     got = []; L = Listener(12575, lambda a, m, ack: got.append(m))
     resp = mllp_send("127.0.0.1", 12575, gen_oru()); L.stop()
     assert "MSA|AA" in resp and len(got) == 1

@@ -14,7 +14,7 @@ library only, Tkinter GUI) - a single file, [`hl7_tool.py`](hl7_tool.py).
 
 | Tab | What it does |
 |---|---|
-| **Generate & Send** | Generates HL7 v2.5.1 test messages with random synthetic patients: **ADT** A01 admit, A02 transfer, A03 discharge, A04 register, A08 update; **ORM^O01** order; **ORU^R01** result (LOINC codes, units, reference ranges, H/L/N flags). The message is editable and is sent over **MLLP** to any host/port; the ACK is shown. |
+| **Order flow** | A HIS → RIS → Worklist → Modality → PACS picture shows where the current message goes and its ACK; click a system to pick its message type. Fill in (or randomise) the **patient**, choose the **order**: modality, procedure and accession number, then send. Generates HL7 v2.5.1 test messages: **ADT** A01 admit, A02 transfer, A03 discharge, A04 register, A08 update; **ORM^O01** imaging order with the modality in **OBR-24**, procedure in OBR-4, accession # in OBR-18; **ORU^R01** result (LOINC codes, units, reference ranges, H/L/N flags). With modality *Random*, each order gets a different modality from the last. **+ Custom** adds your own modality code, name and procedures; they are saved with your settings. The message is editable and is sent over **MLLP** to any host/port. |
 | **Receive (Listener)** | MLLP listener on a chosen port; logs every received message and answers with an **ACK** (AA, AE or AR, switchable while running). *Decode last* opens the last message in the decoder. |
 | **Decode** | Paste any HL7 v2 message: shows message type, control ID, version and every segment / field with its name (MSH, EVN, PID, PV1, ORC, OBR, OBX, MSA). |
 
@@ -38,7 +38,7 @@ python hl7_tool.py --selftest   # generate + parse every message type, MLLP loop
 (artifact `HL7TestTool-Setup`) and to [Releases](../../releases) when published.
 
 **Build it yourself** (Windows): install Python 3.8+ (64-bit) and [Inno Setup](https://jrsoftware.org/isdl.php) 6.3+,
-then run `build.bat`. Output: `installer_out\HL7TestTool-Setup-1.0.1.exe`.
+then run `build.bat`. Output: `installer_out\HL7TestTool-Setup-1.1.0.exe`.
 
 The installer (run as administrator):
 
