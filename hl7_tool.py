@@ -130,17 +130,20 @@ def pick_modality(modality=None):
     _last_modality[0] = m
     return m
 
-def gen_orm(modality=None, patient=None, procedure=None, accession=None):
+def gen_orm(modality=None, patient=None, procedure=None, accession=None, scheduled=None, priority="R"):
     """ORM^O01 imaging order. modality=None picks a random one (never the previous order's).
-    procedure=(code, description) or None for a random procedure of that modality."""
+    procedure=(code, description) or None for a random procedure of that modality.
+    scheduled=YYYYMMDDHHMM[SS] (default now); priority R routine, A asap, S stat."""
     m = pick_modality(modality)
     code, desc = procedure if procedure else random.choice(procedures(m))
     n = random.randint(100000, 999999); d = random.choice(DOCS); prov = f"{d[0]}^{d[1]}^{d[2]}"
     acc = _clean(accession or "") or f"ACC{random.randint(1000000, 9999999)}"
+    when = _clean(scheduled or "") or ts()
     return "\r".join([msh("ORM^O01^ORM_O01"), pid(patient), pv1("O"),
                       seg("ORC", {1: "NW", 2: str(n), 5: "SC", 9: ts(), 12: prov}),
                       seg("OBR", {1: "1", 2: str(n), 4: f"{code}^{desc}^L", 7: ts(), 16: prov,
-                                  18: acc, 19: f"RP{n}", 24: m, 27: f"^^^{ts()}^^R"})]) + "\r"
+                                  18: acc, 19: f"RP{n}", 24: m, 27: f"^^^{when}^^{priority}",
+                                  36: when})]) + "\r"
 
 def gen_oru(patient=None):
     o = random.choice(ORDERS); n = random.randint(100000, 999999)
@@ -172,7 +175,8 @@ NAMES = {
  "OBR": ("Observation Request", {1: "Set ID", 2: "Placer Order #", 3: "Filler Order #", 4: "Universal Service ID",
          7: "Observation Date/Time", 16: "Ordering Provider", 18: "Placer Field 1 (Accession #)",
          19: "Placer Field 2 (Requested Procedure ID)", 22: "Results Report Date/Time",
-         24: "Diagnostic Serv Sect ID (Modality)", 25: "Result Status", 27: "Quantity/Timing"}),
+         24: "Diagnostic Serv Sect ID (Modality)", 25: "Result Status", 27: "Quantity/Timing",
+         36: "Scheduled Date/Time"}),
  "OBX": ("Observation Result", {1: "Set ID", 2: "Value Type", 3: "Observation ID", 5: "Value", 6: "Units",
          7: "Reference Range", 8: "Abnormal Flags", 11: "Result Status", 14: "Observation Date/Time"}),
  "MSA": ("Message Acknowledgment", {1: "Ack Code", 2: "Control ID Acked", 3: "Text Message"}),
@@ -262,7 +266,7 @@ class Listener:
     def stop(self): self.srv.shutdown(); self.srv.server_close()
 
 # ---------- settings (saved to %APPDATA%\\HL7TestTool\\settings.json) ----------
-APP_NAME, APP_VERSION, APP_AUTHOR = "HL7 Test Tool", "1.1.0", "SP"
+APP_NAME, APP_VERSION, APP_AUTHOR = "HL7 Test Tool", "1.2.0", "SP"
 DEFAULTS = {"host": "127.0.0.1", "port": "2575", "listen_port": "2575", "ack": "AA",
             "msg_type": ORM_KEY, "theme": "Light", "size": "1100x780", "modality": "Random",
             "regen_on_send": False, "custom_modalities": {}}
@@ -311,6 +315,7 @@ def run_gui():
     state = {"listener": None, "last": "", "label": "", "status": "", "level": "", "auto_acc": ""}
     theme_var = tk.StringVar(value=S["theme"] if S["theme"] in THEMES else "Light")
     colors = lambda: THEMES.get(theme_var.get(), THEMES["Light"])
+    theme_hooks = []   # extra per-theme styling registered by the tabs
 
     def apply_theme(name):
         c = THEMES.get(name, THEMES["Light"]); st = ttk.Style(); st.theme_use("clam")
@@ -333,6 +338,11 @@ def run_gui():
         for k, v in (("background", c["tbg"]), ("foreground", c["tfg"]), ("selectBackground", c["sel"]), ("selectForeground", c["tfg"])):
             root.option_add(f"*TCombobox*Listbox.{k}", v)
         for t in texts: t.config(bg=c["tbg"], fg=c["tfg"], insertbackground=c["tfg"], selectbackground=c["sel"])
+        st.configure("Treeview", background=c["tbg"], fieldbackground=c["tbg"], foreground=c["tfg"], rowheight=24)
+        st.map("Treeview", background=[("selected", c["sel"])], foreground=[("selected", c["tfg"])])
+        st.configure("Treeview.Heading", background=c["btn"], foreground=c["fg"], font=("Segoe UI", 9, "bold"))
+        st.map("Treeview.Heading", background=[("active", c["sel"])])
+        for hook in theme_hooks: hook(c)
         draw_flow()
 
     def box(parent, h=10):
@@ -341,8 +351,8 @@ def run_gui():
         t.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y"); return f, t
     def put(t, s): t.delete("1.0", "end"); t.insert("1.0", s.replace("\r", "\n"))
 
-    # ===== Tab 1: Order flow =====
-    t1 = ttk.Frame(nb, padding=(8, 6)); nb.add(t1, text="Order flow")
+    # ===== Message flow tab: one message at a time, with the system flow picture =====
+    t1 = ttk.Frame(nb, padding=(8, 6)); nb.add(t1, text="Message flow")
 
     # -- flow picture: HIS -> RIS -> Worklist -> Modality -> PACS
     cv = tk.Canvas(t1, height=114, highlightthickness=0); cv.pack(fill="x", pady=(0, 6))
@@ -532,6 +542,180 @@ def run_gui():
                 q.put(lambda e=e: (put(resp, f"ERROR: {e}"), set_status("Not delivered", "err")))
         threading.Thread(target=work, daemon=True).start()
 
+    # ===== Worklist tab: DICOM modality-worklist style queue of scheduled orders =====
+    tw = ttk.Frame(nb, padding=(8, 6)); nb.insert(0, tw, text="Worklist")
+    PRIORITY = {"Routine": "R", "ASAP": "A", "Stat": "S"}
+    PRIO_NAME = {v: k for k, v in PRIORITY.items()}
+    orders = {}            # tree item id -> order dict
+    wl = {"sel": None}
+
+    tb = ttk.Frame(tw); tb.pack(fill="x", pady=(0, 4))
+    ttk.Button(tb, text="Send selected", command=lambda: send_orders(list(tree.selection()), "Select one or more orders first.")
+               ).pack(side="left")
+    ttk.Button(tb, text="Send all scheduled", command=lambda: send_orders(
+        [i for i in tree.get_children() if orders[i]["status"] == "Scheduled"], "There are no scheduled orders to send.")
+               ).pack(side="left", padx=4)
+    ttk.Button(tb, text="Remove", command=lambda: remove_sel()).pack(side="left")
+    ttk.Button(tb, text="Decode", command=lambda: decode_sel()).pack(side="left", padx=4)
+    ttk.Label(tb, text="Host").pack(side="left", padx=(16, 4)); ttk.Entry(tb, textvariable=host, width=15).pack(side="left")
+    ttk.Label(tb, text="Port").pack(side="left", padx=(8, 4)); ttk.Entry(tb, textvariable=port, width=6).pack(side="left")
+    wl_note = ttk.Label(tw, text="", style="Hint.TLabel"); wl_note.pack(fill="x", pady=(0, 6))
+
+    wpw = ttk.PanedWindow(tw, orient="horizontal"); wpw.pack(fill="both", expand=True)
+    # -- left: new order form
+    nf = ttk.LabelFrame(wpw, text="New order", padding=(10, 6)); wpw.add(nf, weight=0)
+    wp = {k: tk.StringVar() for k in ("mrn", "name", "dob", "sex")}
+    def wrandom_pat():
+        for k, v in random_patient().items(): wp[k].set(v)
+    rows_ = [("Patient", None), ("MRN", "mrn"), ("Name (Last^First)", "name"), ("DOB (YYYYMMDD)", "dob"), ("Sex", "sex")]
+    for i, (lbl, key) in enumerate(rows_):
+        if key is None: ttk.Label(nf, text=lbl, style="Step.TLabel").grid(row=i, column=0, columnspan=2, sticky="w"); continue
+        ttk.Label(nf, text=lbl).grid(row=i, column=0, sticky="w", pady=2)
+        (ttk.Combobox(nf, textvariable=wp[key], values=["M", "F", "O", "U"], state="readonly", width=4) if key == "sex"
+         else ttk.Entry(nf, textvariable=wp[key], width=32)).grid(row=i, column=1, sticky="w" if key == "sex" else "ew",
+                                                                  pady=2, padx=(8, 0))
+    ttk.Button(nf, text="Random patient", command=wrandom_pat).grid(row=5, column=1, sticky="w", pady=(4, 8), padx=(8, 0))
+    ttk.Label(nf, text="Order", style="Step.TLabel").grid(row=6, column=0, columnspan=2, sticky="w")
+    ttk.Label(nf, text="Modality").grid(row=7, column=0, sticky="w", pady=2)
+    wmod = ttk.Combobox(nf, state="readonly", postcommand=lambda: wmod.config(values=mod_values()))
+    wmod.grid(row=7, column=1, sticky="ew", pady=2, padx=(8, 0)); wmod.set("Random")
+    ttk.Label(nf, text="Procedure").grid(row=8, column=0, sticky="w", pady=2)
+    wproc = ttk.Combobox(nf, state="readonly"); wproc.grid(row=8, column=1, sticky="ew", pady=2, padx=(8, 0))
+    ttk.Label(nf, text="Scheduled").grid(row=9, column=0, sticky="w", pady=2)
+    wsched = tk.StringVar(); ttk.Entry(nf, textvariable=wsched).grid(row=9, column=1, sticky="ew", pady=2, padx=(8, 0))
+    ttk.Label(nf, text="YYYYMMDDHHMM", style="Hint.TLabel").grid(row=10, column=1, sticky="w", padx=(8, 0))
+    ttk.Label(nf, text="Priority").grid(row=11, column=0, sticky="w", pady=2)
+    wprio = ttk.Combobox(nf, values=list(PRIORITY), state="readonly", width=10); wprio.set("Routine")
+    wprio.grid(row=11, column=1, sticky="w", pady=2, padx=(8, 0))
+    ttk.Button(nf, text="+ Custom modality", command=lambda: (nb.select(t1), toggle_custom(True))
+               ).grid(row=12, column=1, sticky="w", pady=(4, 0), padx=(8, 0))
+    ttk.Button(nf, text="Add to worklist", command=lambda: add_from_form()).grid(row=13, column=0, columnspan=2, sticky="ew", pady=(12, 4))
+    ttk.Button(nf, text="Add 5 random orders", command=lambda: add_random(5)).grid(row=14, column=0, columnspan=2, sticky="ew")
+    werr = ttk.Label(nf, text="", style="Err.TLabel", wraplength=260); werr.grid(row=15, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    nf.columnconfigure(1, weight=1)
+    for v_ in list(wp.values()) + [wsched]: v_.trace_add("write", lambda *_: werr.config(text=""))
+    def wmod_code():
+        v = wmod.get().split(" ")[0]
+        return None if v in ("", "Random") else v
+    def wrefresh_procs(*_):
+        m = wmod_code()
+        wproc.config(values=["Random procedure"] + ([f"{c} - {d}" for c, d in procedures(m)] if m else []))
+        wproc.set("Random procedure")
+    wmod.bind("<<ComboboxSelected>>", wrefresh_procs)
+    def next_slot(minutes_ahead=0):
+        t = dt.datetime.now() + dt.timedelta(minutes=minutes_ahead)
+        t = t.replace(second=0, microsecond=0) + dt.timedelta(minutes=(30 - t.minute % 30) or 30)
+        return t.strftime("%Y%m%d%H%M")
+
+    # -- right: worklist table, then the selected order's message and ACK
+    rpw = ttk.PanedWindow(wpw, orient="vertical"); wpw.add(rpw, weight=1)
+    tf = ttk.Frame(rpw); rpw.add(tf, weight=3)
+    cols = (("status", "Status", 90), ("acc", "Accession #", 100), ("patient", "Patient", 140), ("mrn", "MRN", 70),
+            ("mod", "Modality", 70), ("proc", "Procedure", 190), ("sched", "Scheduled", 120), ("prio", "Priority", 70))
+    tree = ttk.Treeview(tf, columns=[c_[0] for c_ in cols], show="headings", selectmode="extended")
+    for key, title, width in cols:
+        tree.heading(key, text=title); tree.column(key, width=width, minwidth=50, stretch=key in ("patient", "proc"))
+    tsb = ttk.Scrollbar(tf, command=tree.yview); tree.config(yscrollcommand=tsb.set)
+    tree.pack(side="left", fill="both", expand=True); tsb.pack(side="right", fill="y")
+    df = ttk.Frame(rpw); rpw.add(df, weight=2)
+    df.columnconfigure(0, weight=3, uniform="d"); df.columnconfigure(1, weight=2, uniform="d"); df.rowconfigure(1, weight=1)
+    wtitle = ttk.Label(df, text="Selected order: none", style="Step.TLabel")   # the message below is editable
+    wtitle.grid(row=0, column=0, sticky="w", pady=(6, 2))
+    ttk.Label(df, text="ACK").grid(row=0, column=1, sticky="w", pady=(6, 2), padx=(6, 0))
+    f, wmsg = box(df, 7); f.grid(row=1, column=0, sticky="nsew")
+    f, wack = box(df, 7); f.grid(row=1, column=1, sticky="nsew", padx=(6, 0))
+    theme_hooks.append(lambda c: [tree.tag_configure(t_, foreground=c[t_]) for t_ in ("busy", "ok", "err")])
+
+    def fmt_sched(s): return f"{s[0:4]}-{s[4:6]}-{s[6:8]} {s[8:10]}:{s[10:12]}" if len(s) >= 12 else s
+    def row(o): return (o["status"], o["acc"], o["patient"].replace("^", ", "), o["mrn"], o["mod"], o["proc"],
+                        fmt_sched(o["sched"]), PRIO_NAME.get(o["prio"], o["prio"]))
+    def refresh_row(iid):
+        o = orders[iid]; tree.item(iid, values=row(o), tags=(o["tag"],))
+        if wl["sel"] == iid: put(wack, o["ack"])
+    def update_note(extra=""):
+        os_ = list(orders.values())
+        if not os_: text = "No orders yet. Fill in a new order on the left, or add 5 random ones."
+        else:
+            n = lambda pred: sum(1 for o in os_ if pred(o))
+            text = (f"{len(os_)} orders  ·  {n(lambda o: o['status'] == 'Scheduled')} scheduled  ·  "
+                    f"{n(lambda o: o['tag'] == 'ok')} acknowledged  ·  {n(lambda o: o['tag'] == 'err')} failed"
+                    "      Scheduled → Sending → ACK AA (or AE / AR / Not delivered)")
+        wl_note.config(text=(extra + "   " if extra else "") + text, style="Err.TLabel" if extra else "Hint.TLabel")
+
+    def add_order(p, m, pr, sched, prio):
+        acc = f"ACC{random.randint(1000000, 9999999)}"
+        msg = gen_orm(m, p, pr, acc, sched, prio)
+        pc = field(msg, "OBR", 4).split("^")
+        o = dict(status="Scheduled", tag="", acc=acc, patient=field(msg, "PID", 5), mrn=field(msg, "PID", 3).split("^")[0],
+                 mod=field(msg, "OBR", 24), proc=pc[1] if len(pc) > 1 else pc[0], sched=sched, prio=prio, msg=msg, ack="")
+        iid = tree.insert("", "end", values=row(o)); orders[iid] = o
+        return iid
+    def add_from_form():
+        p = {k: v.get().strip() for k, v in wp.items()}
+        if not p["mrn"] or not p["name"]:
+            werr.config(text="Enter an MRN and a name, or press Random patient."); return
+        s = wsched.get().strip()
+        try: dt.datetime.strptime(s, "%Y%m%d%H%M")
+        except ValueError: werr.config(text="Enter the scheduled time as YYYYMMDDHHMM, e.g. " + next_slot() + "."); return
+        m = wmod_code(); v = wproc.get()
+        pr = next(((c, d) for c, d in procedures(m) if v == f"{c} - {d}"), None) if m else None
+        iid = add_order(p, m, pr, s, PRIORITY[wprio.get()])
+        tree.selection_set(iid); tree.see(iid); update_note()
+        wsched.set(next_slot(30 * len(orders)))   # next free slot for the following order
+    def add_random(n):
+        last = None
+        for i in range(n):
+            last = add_order(random_patient(), None, None, next_slot(30 * (len(orders) + i)), random.choice("RRRAS"))
+        tree.selection_set(last); tree.see(last); update_note()
+
+    def save_edit():
+        iid = wl["sel"]
+        if iid in orders and orders[iid]["tag"] != "busy":
+            text = wmsg.get("1.0", "end").strip()
+            if text and text != orders[iid]["msg"].replace("\r", "\n").strip():
+                orders[iid]["msg"] = text.replace("\n", "\r") + "\r"
+    def on_select(_=None):
+        save_edit(); sel = tree.selection()
+        wl["sel"] = sel[0] if sel else None
+        if wl["sel"]:
+            o = orders[wl["sel"]]
+            wtitle.config(text=f"Selected order: {o['acc']}  ·  {o['mod']} - {modality_name(o['mod'])}  ·  "
+                               f"{o['patient'].replace('^', ', ')}")
+            put(wmsg, o["msg"]); put(wack, o["ack"])
+        else: wtitle.config(text="Selected order: none"); put(wmsg, ""); put(wack, "")
+    tree.bind("<<TreeviewSelect>>", on_select)
+    tree.bind("<Double-1>", lambda e: decode_sel())
+    tree.bind("<Delete>", lambda e: remove_sel())
+    def decode_sel():
+        if not wl["sel"]: update_note("Select an order first."); return
+        save_edit(); put(din, orders[wl["sel"]]["msg"]); do_decode(); nb.select(t3)
+    def remove_sel():
+        ids = [i for i in tree.selection() if orders[i]["tag"] != "busy"]
+        for i in ids: tree.delete(i); orders.pop(i, None)
+        wl["sel"] = None; on_select(); update_note()
+
+    def send_orders(ids, empty_msg):
+        save_edit()
+        ids = [i for i in ids if orders[i]["tag"] != "busy"]
+        if not ids: update_note(empty_msg); return
+        try: h, p = host.get().strip(), int(port.get())
+        except ValueError: update_note("The port must be a number."); return
+        persist()
+        for i in ids: orders[i].update(status="Sending…", tag="busy"); refresh_row(i)
+        update_note()
+        def finish(i, status, tag, ack_text):
+            orders[i].update(status=status, tag=tag, ack=ack_text); refresh_row(i); update_note()
+        def work():
+            for i in ids:
+                try:
+                    r = mllp_send(h, p, orders[i]["msg"]); code = field(r, "MSA", 1) or "?"
+                    q.put(lambda i=i, r=r, code=code: finish(i, f"ACK {code}", "ok" if code in ("AA", "CA") else "err", r))
+                except Exception as e:
+                    q.put(lambda i=i, e=e: finish(i, "Not delivered", "err", f"ERROR: {e}"))
+        threading.Thread(target=work, daemon=True).start()
+
+    wrandom_pat(); wrefresh_procs(); wsched.set(next_slot()); update_note()
+
     # ===== Tab 2: listener =====
     t2 = ttk.Frame(nb); nb.add(t2, text="Receive (Listener)")
     r = ttk.Frame(t2); r.pack(fill="x", pady=4)
@@ -592,7 +776,7 @@ def run_gui():
         f"About {APP_NAME}", f"{APP_NAME}\nVersion {APP_VERSION}\nDeveloped by {APP_AUTHOR}"))
     mb.add_cascade(label="Help", menu=hm); root.config(menu=mb)
 
-    refresh_procs(); generate(); apply_theme(theme_var.get())
+    refresh_procs(); generate(); apply_theme(theme_var.get()); nb.select(tw)
     if "--demo-custom" in sys.argv: toggle_custom(True)
     poll(); root.mainloop()
 
@@ -612,6 +796,9 @@ def selftest():
             try: add_custom_modality(bad); raise AssertionError(f"accepted bad code {bad}")
             except ValueError: pass
         print("OK custom modality")
+        msg = gen_orm("CT", scheduled="202612021030", priority="S")
+        assert field(msg, "OBR", 27) == "^^^202612021030^^S" and field(msg, "OBR", 36) == "202612021030"
+        print("OK scheduled time and priority")
     finally: CUSTOM_MODALITIES.clear(); CUSTOM_MODALITIES.update(saved)
     got = []; L = Listener(12575, lambda a, m, ack: got.append(m))
     resp = mllp_send("127.0.0.1", 12575, gen_oru()); L.stop()

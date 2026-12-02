@@ -3,7 +3,7 @@ HL7 Test Tool - Windows build kit
 Option A (local Windows PC):
   1. Install Python 3.8+ (64-bit) and Inno Setup 6.3 or newer.
   2. Double-click build.bat
-  3. Installer: installer_out\HL7TestTool-Setup-1.1.0.exe
+  3. Installer: installer_out\HL7TestTool-Setup-1.2.0.exe
 
 Option B (no local tools): push this folder to a GitHub repo; the
 "build-windows-installer" Actions run produces the installer as a downloadable artifact.
