@@ -266,9 +266,9 @@ class Listener:
     def stop(self): self.srv.shutdown(); self.srv.server_close()
 
 # ---------- settings (saved to %APPDATA%\\HL7TestTool\\settings.json) ----------
-APP_NAME, APP_VERSION, APP_AUTHOR = "HL7 Test Tool", "1.2.0", "SP"
+APP_NAME, APP_VERSION, APP_AUTHOR = "HL7 Test Tool", "1.3.0", "SP"
 DEFAULTS = {"host": "127.0.0.1", "port": "2575", "listen_port": "2575", "ack": "AA",
-            "msg_type": ORM_KEY, "theme": "Light", "size": "1100x780", "modality": "Random",
+            "msg_type": ORM_KEY, "theme": "Flow Light", "size": "1280x820", "modality": "Random",
             "regen_on_send": False, "custom_modalities": {}}
 
 def settings_path():
@@ -286,13 +286,48 @@ def save_settings(s):
         with open(settings_path(), "w", encoding="utf-8") as f: json.dump(s, f, indent=2)
     except Exception: pass
 
-# Colours: window/text plus the flow picture (box, active box, arrow, status ok/busy/error)
-THEMES = {"Light": dict(bg="#f0f0f0", fg="#000000", tbg="#ffffff", tfg="#000000", sel="#cce4f7", btn="#e1e1e1",
-                        box="#ffffff", boxln="#b4b2a9", boxsub="#5f5e5a", act="#eeedfe", actln="#534ab7",
-                        actfg="#3c3489", line="#888780", ok="#3b6d11", busy="#854f0b", err="#a32d2d"),
-          "Dark": dict(bg="#1e1e1e", fg="#e6e6e6", tbg="#252526", tfg="#d4d4d4", sel="#264f78", btn="#3c3c3c",
-                       box="#2d2d30", boxln="#5f5e5a", boxsub="#b4b2a9", act="#3c3489", actln="#afa9ec",
-                       actfg="#eeedfe", line="#888780", ok="#97c459", busy="#ef9f27", err="#f09595")}
+# Colour themes: the same palettes as Dicom Flow (navy rail, teal accent, status tints), plus derived keys
+# used by the flow picture and text panes.
+_K = ("chrome", "chrome_dark", "header_text", "accent", "accent_soft", "on_accent", "accent_hover", "window",
+      "window_text", "subtle", "surface", "input", "button", "button_hover", "border", "rail", "rail_hover",
+      "rail_text", "rail_accent")
+_LIGHT_STATUS = dict(good=0x15803D, bad=0xC0392B, changed=0xB45309, info=0x1D4ED8,
+                     modified_back=0xFEF3C7, sent_back=0xDCFCE7, failed_back=0xFEE2E2)
+_DARK_STATUS = dict(good=0x4ADE80, bad=0xF87171, changed=0xFBBF24, info=0x60A5FA,
+                    modified_back=0x4D390F, sent_back=0x14462D, failed_back=0x5A1E1E)
+_PALETTES = [  # name, dark, the _K colours in order, status overrides
+    ("Flow Light", False, (0xEEF1F5, 0xD6DCE4, 0x102A43, 0x0F8B8D, 0xD6F0EE, 0xFFFFFF, 0x0C7678, 0xFFFFFF, 0x1F2933,
+                           0x66788A, 0xF7F9FB, 0xFFFFFF, 0xFFFFFF, 0xE6EBF0, 0xC5CED8, 0x0B2540, 0x163658, 0xA9BCCF, 0x2EC4B6), {}),
+    ("Flow Dark", True, (0x16191E, 0x2A3039, 0xE6EBF1, 0x2EC4B6, 0x134A48, 0x061E1E, 0x46D6C8, 0x1C2026, 0xE3E8EE,
+                         0x8D9AA8, 0x20252C, 0x262C34, 0x2A3039, 0x343B45, 0x3A424D, 0x0D1014, 0x1E232A, 0x8D9AA8, 0x2EC4B6), {}),
+    ("Ocean", False, (0xEDF2FA, 0xD3DDEC, 0x0B2A5B, 0x2563EB, 0xDBE7FE, 0xFFFFFF, 0x1D4FD0, 0xFFFFFF, 0x1E293B,
+                      0x64748B, 0xF6F8FC, 0xFFFFFF, 0xFFFFFF, 0xE3EAF6, 0xC3CFE2, 0x0F2A5F, 0x1C3D7A, 0xA8BCE0, 0x60A5FA), {}),
+    ("Forest", False, (0xEEF3EF, 0xD4DFD6, 0x12321F, 0x15803D, 0xDCF2E3, 0xFFFFFF, 0x116B33, 0xFFFFFF, 0x1C2A21,
+                       0x5F7466, 0xF6F9F7, 0xFFFFFF, 0xFFFFFF, 0xE3ECE5, 0xBFD0C3, 0x13301F, 0x1F4630, 0xA9C6B2, 0x4ADE80),
+     dict(good=0x0E7490)),
+    ("Sunset", False, (0xF7F1EC, 0xE8DCD2, 0x4A1D1F, 0xC2410C, 0xFDE5D8, 0xFFFFFF, 0xA9380A, 0xFFFFFF, 0x2B1D1A,
+                       0x806A62, 0xFBF7F4, 0xFFFFFF, 0xFFFFFF, 0xF1E6DE, 0xD9C6B9, 0x3B1418, 0x55222A, 0xD9B3AD, 0xFB923C),
+     dict(changed=0x7C3AED)),
+    ("Graphite", True, (0x1A1A1A, 0x333333, 0xEDEDED, 0xF59E0B, 0x4A3510, 0x1A1205, 0xFBB43C, 0x222222, 0xE8E8E8,
+                        0x9A9A9A, 0x262626, 0x2D2D2D, 0x303030, 0x3A3A3A, 0x474747, 0x0F0F0F, 0x262626, 0x9A9A9A, 0xF59E0B),
+     dict(changed=0xF472B6)),
+    ("Midnight", True, (0x15131F, 0x2C2840, 0xECE9FA, 0xA78BFA, 0x362A63, 0x160F2E, 0xBBA5FC, 0x1C1929, 0xE6E3F3,
+                        0x9590AE, 0x211D31, 0x27223A, 0x2C2840, 0x363150, 0x433C60, 0x0E0C17, 0x221E36, 0x9590AE, 0xA78BFA), {}),
+    ("High Contrast", True, (0x050505, 0xBFBFBF, 0xFFFFFF, 0xFFD400, 0x4D4000, 0x000000, 0xFFE14D, 0x0B0B0B, 0xFFFFFF,
+                             0xD0D0D0, 0x121212, 0x0B0B0B, 0x0B0B0B, 0x333333, 0xFFFFFF, 0x050505, 0x333333, 0xE0E0E0, 0xFFD400),
+     dict(good=0x3FFF7F, bad=0xFF6B6B, changed=0xFF9F1C, info=0x66CCFF, modified_back=0x4D3A00, sent_back=0x00401A,
+          failed_back=0x4D0000)),
+]
+
+def _theme(dark, cols, over):
+    c = {k: f"#{v:06x}" for k, v in {**(_DARK_STATUS if dark else _LIGHT_STATUS), **dict(zip(_K, cols)), **over}.items()}
+    c.update(dark=dark, bg=c["window"], fg=c["window_text"], tbg=c["input"], tfg=c["window_text"], sel=c["accent_soft"],
+             btn=c["button"], box=c["window"], boxln=c["border"], boxsub=c["subtle"], act=c["accent_soft"],
+             actln=c["accent"], actfg=c["header_text"], line=c["subtle"], ok=c["good"], busy=c["changed"], err=c["bad"])
+    return c
+
+THEMES = {name: _theme(dark, cols, over) for name, dark, cols, over in _PALETTES}
+THEME_ALIASES = {"Light": "Flow Light", "Dark": "Flow Dark"}   # names saved by 1.2.0 and earlier
 
 # Flow picture: (title, subtitle, message kind the box selects when clicked)
 FLOW = [("HIS", "ADT patient", "ADT"), ("RIS", "ORM order", "ORM"), ("Worklist", "MWL broker", "ORM"),
@@ -306,53 +341,158 @@ def run_gui():
     from tkinter import ttk, messagebox
     S = load_settings()
     load_custom_modalities(S.get("custom_modalities"))
-    root = tk.Tk(); root.title(f"{APP_NAME} v{APP_VERSION}")
-    try: root.geometry(S["size"])
-    except Exception: root.geometry(DEFAULTS["size"])
-    root.minsize(900, 640)
-    nb = ttk.Notebook(root); nb.pack(fill="both", expand=True, padx=6, pady=6)
+    if sys.platform == "win32":   # draw sharp at the Windows display scale, like Dicom Flow
+        try: import ctypes; ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception: pass
+    root = tk.Tk(); root.title(f"{APP_NAME} {APP_VERSION}")
+    ui = max(1.0, root.winfo_fpixels("1i") / 96)      # display scale (1.0 at 100 %, 1.5 at 150 %)
+    px = lambda v: int(v * ui)
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    default_size = f"{min(px(1280), int(sw * 0.92))}x{min(px(820), int(sh * 0.88))}"
+    try: root.geometry(S.get("window_size") or default_size)   # 1.2.0 saved unscaled sizes as "size"; not reused
+    except Exception: root.geometry(default_size)
+    root.minsize(min(px(1060), int(sw * 0.9)), min(px(680), int(sh * 0.85)))
     q = queue.Queue(); mono = ("Consolas", 10); texts = []
     state = {"listener": None, "last": "", "label": "", "status": "", "level": "", "auto_acc": ""}
-    theme_var = tk.StringVar(value=S["theme"] if S["theme"] in THEMES else "Light")
-    colors = lambda: THEMES.get(theme_var.get(), THEMES["Light"])
-    theme_hooks = []   # extra per-theme styling registered by the tabs
+    saved_theme = THEME_ALIASES.get(S["theme"], S["theme"])
+    theme_var = tk.StringVar(value=saved_theme if saved_theme in THEMES else "Flow Light")
+    colors = lambda: THEMES.get(theme_var.get(), THEMES["Flow Light"])
+    theme_hooks = []   # extra per-theme styling registered by the pages
+    UI, SEMI = "Segoe UI", "Segoe UI Semibold"
+
+    # ----- shell, laid out like Dicom Flow: navy rail | header / page / status bar -----
+    rail = tk.Frame(root, width=86); rail.pack(side="left", fill="y"); rail.pack_propagate(False)
+    logo = tk.Canvas(rail, width=48, height=48, highlightthickness=0); logo.pack(pady=(14, 18))
+    rail_nav = tk.Frame(rail); rail_nav.pack(fill="x")
+    rail_foot = tk.Frame(rail); rail_foot.pack(side="bottom", fill="x", pady=(0, 10))
+    main = ttk.Frame(root, style="Chrome.TFrame"); main.pack(side="left", fill="both", expand=True)
+    header = ttk.Frame(main, style="Head.TFrame", padding=(22, 12, 22, 10)); header.pack(fill="x")
+    h_title = ttk.Label(header, style="HeadTitle.TLabel"); h_title.pack(anchor="w")
+    h_sub = ttk.Label(header, style="HeadSub.TLabel"); h_sub.pack(anchor="w", pady=(2, 0))
+    statusbar = ttk.Frame(main, style="Status.TFrame", padding=(14, 4)); statusbar.pack(side="bottom", fill="x")
+    s_left = ttk.Label(statusbar, style="Status.TLabel"); s_left.pack(side="left")
+    s_right = ttk.Label(statusbar, style="Status.TLabel"); s_right.pack(side="right")
+    activity_bar = ttk.Frame(main, style="Head.TFrame", padding=(14, 5)); activity_bar.pack(side="bottom", fill="x")
+    ttk.Label(activity_bar, text="Activity", style="Step.TLabel").pack(side="left", padx=(0, 14))
+    s_activity = ttk.Label(activity_bar, text="Ready", style="Hint.TLabel"); s_activity.pack(side="left")
+    pages = ttk.Frame(main, style="Chrome.TFrame"); pages.pack(fill="both", expand=True)
+    rail_items = []
+
+    def activity(msg):
+        s_activity.config(text=f"{dt.datetime.now():%H:%M:%S}  {msg}")
+
+    def rail_item(parent, icon, label, cmd):
+        f = tk.Frame(parent, cursor="hand2"); bar = tk.Frame(f, width=3); bar.pack(side="left", fill="y")
+        inner = tk.Frame(f); inner.pack(side="left", fill="both", expand=True, pady=7)
+        ic = tk.Label(inner, text=icon, font=("Segoe UI Symbol", 15)); ic.pack()
+        tx = tk.Label(inner, text=label, font=(UI, 8)); tx.pack()
+        item = {"frame": f, "bar": bar, "parts": (f, inner, ic, tx), "labels": (ic, tx), "active": False, "hover": False}
+        def hover(on): item["hover"] = on; paint_item(item)
+        for w in item["parts"]:
+            w.bind("<Button-1>", lambda e: cmd()); w.bind("<Enter>", lambda e: hover(True)); w.bind("<Leave>", lambda e: hover(False))
+        f.pack(fill="x"); return item
+    def paint_item(it):
+        c = colors(); bg = c["rail_hover"] if it["active"] or it["hover"] else c["rail"]
+        for w in it["parts"]: w.config(bg=bg)
+        it["bar"].config(bg=c["rail_accent"] if it["active"] else bg)
+        for w in it["labels"]: w.config(fg="#ffffff" if it["active"] else c["rail_text"])
+    def paint_rail():
+        c = colors(); rail.config(bg=c["rail"]); rail_nav.config(bg=c["rail"]); rail_foot.config(bg=c["rail"])
+        logo.config(bg=c["rail"]); logo.delete("all"); r, w = 10, 48
+        pts = [r, 0, w - r, 0, w, 0, w, r, w, w - r, w, w, w - r, w, r, w, 0, w, 0, w - r, 0, r, 0, 0]
+        logo.create_polygon(pts, smooth=True, fill=c["rail_accent"])
+        logo.create_text(w / 2, w / 2, text="HL7", fill=c["rail"], font=(SEMI, 12))
+        for it in rail_items: paint_item(it)
+
+    class Nav:
+        """Rail navigation that switches pages (keeps the small part of the Notebook API the app uses)."""
+        def __init__(self): self.pages, self.cur = [], None
+        def insert(self, i, frame, text, icon="", rail_label="", title="", sub=""):
+            self.pages.insert(i, dict(frame=frame, text=text, icon=icon, rail=rail_label or text, title=title or text, sub=sub))
+            for it in [it for it in rail_items if it.get("page") is not None]:   # rebuild page items, keep the footer
+                it["frame"].destroy(); rail_items.remove(it)
+            for p in self.pages:
+                it = rail_item(rail_nav, p["icon"], p["rail"], lambda f=p["frame"]: self.select(f)); it["page"] = p["frame"]
+                rail_items.append(it)
+            paint_rail()
+        def add(self, frame, text, **kw): self.insert(len(self.pages), frame, text, **kw)
+        def tabs(self): return [p["frame"] for p in self.pages]
+        def tab(self, frame, key): return next(p for p in self.pages if p["frame"] is frame)[key]
+        def select(self, frame=None):
+            if frame is None: return self.cur
+            for p in self.pages: p["frame"].pack_forget()
+            frame.pack(fill="both", expand=True, padx=16, pady=(12, 10)); self.cur = frame
+            p = next(p for p in self.pages if p["frame"] is frame)
+            h_title.config(text=p["title"]); h_sub.config(text=p["sub"])
+            for it in rail_items: it["active"] = it["page"] is frame
+            paint_rail()
+    nb = Nav()
 
     def apply_theme(name):
-        c = THEMES.get(name, THEMES["Light"]); st = ttk.Style(); st.theme_use("clam")
-        st.configure(".", background=c["bg"], foreground=c["fg"], fieldbackground=c["tbg"])
-        st.configure("TNotebook", background=c["bg"]); st.configure("TNotebook.Tab", background=c["btn"], foreground=c["fg"], padding=(10, 4))
-        st.map("TNotebook.Tab", background=[("selected", c["bg"])])
-        st.configure("TButton", background=c["btn"], foreground=c["fg"]); st.map("TButton", background=[("active", c["sel"])])
-        st.configure("TEntry", fieldbackground=c["tbg"], foreground=c["tfg"], insertcolor=c["tfg"])
-        st.configure("TCombobox", fieldbackground=c["tbg"], foreground=c["tfg"], background=c["btn"], arrowcolor=c["fg"])
-        st.map("TCombobox", fieldbackground=[("readonly", c["tbg"])], foreground=[("readonly", c["tfg"])])
-        st.configure("TScrollbar", background=c["btn"], troughcolor=c["bg"])
-        st.configure("TLabelframe", background=c["bg"], bordercolor=c["boxln"])
-        st.configure("TLabelframe.Label", background=c["bg"], foreground=c["fg"], font=("Segoe UI", 10, "bold"))
-        st.configure("TCheckbutton", background=c["bg"], foreground=c["fg"])
-        st.map("TCheckbutton", background=[("active", c["bg"])])
-        st.configure("Step.TLabel", font=("Segoe UI", 10, "bold"))
-        st.configure("Hint.TLabel", foreground=c["boxsub"])
-        st.configure("Err.TLabel", foreground=c["err"])
-        root.configure(bg=c["bg"])
-        for k, v in (("background", c["tbg"]), ("foreground", c["tfg"]), ("selectBackground", c["sel"]), ("selectForeground", c["tfg"])):
+        c = THEMES.get(name, THEMES["Flow Light"]); st = ttk.Style(); st.theme_use("clam")
+        win, txt, sub, bd = c["window"], c["window_text"], c["subtle"], c["border"]
+        st.configure(".", background=win, foreground=txt, fieldbackground=c["input"], bordercolor=bd, lightcolor=bd,
+                     darkcolor=bd, troughcolor=c["surface"], focuscolor=c["accent"], font=(UI, 9),
+                     selectbackground=c["accent_soft"], selectforeground=txt, insertcolor=txt)
+        for s_, bg_ in (("TFrame", win), ("Chrome.TFrame", c["chrome"]), ("Head.TFrame", win), ("Status.TFrame", c["chrome"])):
+            st.configure(s_, background=bg_)
+        st.configure("TLabel", background=win, foreground=txt)
+        st.configure("HeadTitle.TLabel", background=win, foreground=c["header_text"], font=(SEMI, 16))
+        st.configure("HeadSub.TLabel", background=win, foreground=sub, font=(UI, 9))
+        st.configure("Status.TLabel", background=c["chrome"], foreground=sub, font=(UI, 8))
+        st.configure("Step.TLabel", background=win, foreground=c["header_text"], font=(SEMI, 9))
+        st.configure("Section.TLabel", background=win, foreground=c["accent"], font=(SEMI, 8))
+        st.configure("Hint.TLabel", background=win, foreground=sub)
+        st.configure("Err.TLabel", background=win, foreground=c["bad"])
+        st.configure("TButton", background=c["button"], foreground=txt, bordercolor=bd, lightcolor=c["button"],
+                     darkcolor=c["button"], padding=(12, 5), focusthickness=0)
+        st.map("TButton", background=[("pressed", c["chrome_dark"]), ("active", c["button_hover"])],
+               bordercolor=[("focus", c["accent"])])
+        st.configure("Accent.TButton", background=c["accent"], foreground=c["on_accent"], bordercolor=c["accent"],
+                     lightcolor=c["accent"], darkcolor=c["accent"], font=(SEMI, 9))
+        st.map("Accent.TButton", background=[("pressed", c["accent_hover"]), ("active", c["accent_hover"])],
+               foreground=[("active", c["on_accent"])], bordercolor=[("focus", c["accent_hover"])])
+        st.configure("TEntry", fieldbackground=c["input"], foreground=txt, insertcolor=txt, bordercolor=bd,
+                     lightcolor=c["input"], darkcolor=c["input"], padding=(5, 3))
+        st.map("TEntry", bordercolor=[("focus", c["accent"])], lightcolor=[("focus", c["accent"])])
+        st.configure("TCombobox", fieldbackground=c["input"], foreground=txt, background=c["button"], arrowcolor=sub,
+                     bordercolor=bd, lightcolor=c["input"], darkcolor=c["input"], padding=(5, 3))
+        st.map("TCombobox", fieldbackground=[("readonly", c["input"])], foreground=[("readonly", txt)],
+               selectbackground=[("readonly", c["input"])], selectforeground=[("readonly", txt)],
+               bordercolor=[("focus", c["accent"])], background=[("active", c["button_hover"])])
+        st.configure("TScrollbar", background=c["chrome"], troughcolor=c["surface"], bordercolor=c["surface"],
+                     lightcolor=c["chrome"], darkcolor=c["chrome"], arrowcolor=sub, gripcount=0)
+        st.map("TScrollbar", background=[("active", c["chrome_dark"])])
+        st.configure("TLabelframe", background=win, bordercolor=bd, lightcolor=bd, darkcolor=bd)
+        st.configure("TLabelframe.Label", background=win, foreground=sub, font=(SEMI, 8))
+        st.configure("TCheckbutton", background=win, foreground=txt, indicatorbackground=c["input"],
+                     indicatorforeground=c["on_accent"], upperbordercolor=bd, lowerbordercolor=bd)
+        st.map("TCheckbutton", background=[("active", win)], indicatorbackground=[("selected", c["accent"])])
+        st.configure("TPanedwindow", background=c["chrome"]); st.configure("Sash", sashthickness=8, gripcount=0)
+        st.configure("Treeview", background=win, fieldbackground=win, foreground=txt, rowheight=26, bordercolor=bd)
+        st.map("Treeview", background=[("selected", c["accent_soft"])], foreground=[("selected", c["header_text"])])
+        st.configure("Treeview.Heading", background=c["chrome"], foreground=sub, font=(SEMI, 9), relief="flat",
+                     bordercolor=bd, padding=(6, 5))
+        st.map("Treeview.Heading", background=[("active", c["chrome_dark"])])
+        root.configure(bg=c["chrome"])
+        for k, v in (("background", c["input"]), ("foreground", txt), ("selectBackground", c["accent_soft"]), ("selectForeground", txt)):
             root.option_add(f"*TCombobox*Listbox.{k}", v)
-        for t in texts: t.config(bg=c["tbg"], fg=c["tfg"], insertbackground=c["tfg"], selectbackground=c["sel"])
-        st.configure("Treeview", background=c["tbg"], fieldbackground=c["tbg"], foreground=c["tfg"], rowheight=24)
-        st.map("Treeview", background=[("selected", c["sel"])], foreground=[("selected", c["tfg"])])
-        st.configure("Treeview.Heading", background=c["btn"], foreground=c["fg"], font=("Segoe UI", 9, "bold"))
-        st.map("Treeview.Heading", background=[("active", c["sel"])])
+        for t in texts:
+            t.config(bg=c["input"], fg=txt, insertbackground=txt, selectbackground=c["accent_soft"], selectforeground=txt,
+                     highlightthickness=1, highlightbackground=bd, highlightcolor=c["accent"], relief="flat", bd=0)
         for hook in theme_hooks: hook(c)
-        draw_flow()
+        paint_rail(); draw_flow(); status_tick()
 
     def box(parent, h=10):
-        f = ttk.Frame(parent); t = tk.Text(f, font=mono, wrap="none", height=h); texts.append(t)
+        f = ttk.Frame(parent); t = tk.Text(f, font=mono, wrap="none", height=h, padx=6, pady=4); texts.append(t)
         sb = ttk.Scrollbar(f, command=t.yview); t.config(yscrollcommand=sb.set)
         t.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y"); return f, t
     def put(t, s): t.delete("1.0", "end"); t.insert("1.0", s.replace("\r", "\n"))
 
     # ===== Message flow tab: one message at a time, with the system flow picture =====
-    t1 = ttk.Frame(nb, padding=(8, 6)); nb.add(t1, text="Message flow")
+    t1 = ttk.Frame(pages, padding=(16, 12)); nb.add(t1, "Message flow", icon="⇄", rail_label="Messages",
+                                                title="Message Flow",
+                                                sub="Build one ADT, ORM or ORU message for a patient and follow it from HIS to PACS")
 
     # -- flow picture: HIS -> RIS -> Worklist -> Modality -> PACS
     cv = tk.Canvas(t1, height=114, highlightthickness=0); cv.pack(fill="x", pady=(0, 6))
@@ -384,7 +524,7 @@ def run_gui():
                 if hot:
                     mid = (ax0 + ax1) / 2
                     cv.create_text(mid, y0 - 12, text=state["label"], font=("Segoe UI", 9, "bold"), fill=c["actfg"]
-                                   if theme_var.get() == "Dark" else c["actln"])
+                                   if c["dark"] else c["actln"])
                     if state["status"]:
                         cv.create_text(mid, y0 + bh + 14, text=state["status"], font=("Segoe UI", 9, "bold"),
                                        fill=c.get(state["level"], c["fg"]))
@@ -395,8 +535,8 @@ def run_gui():
     # -- step 1 (patient) and step 2 (order), side by side
     panels = ttk.Frame(t1); panels.pack(fill="x")
     panels.columnconfigure(0, weight=1, uniform="p"); panels.columnconfigure(1, weight=1, uniform="p")
-    pf = ttk.LabelFrame(panels, text="1  Patient", padding=(10, 6)); pf.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-    of = ttk.LabelFrame(panels, text="2  Order", padding=(10, 6)); of.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+    pf = ttk.LabelFrame(panels, text="PATIENT", padding=(10, 6)); pf.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+    of = ttk.LabelFrame(panels, text="ORDER", padding=(10, 6)); of.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
     pv = {k: tk.StringVar() for k in ("mrn", "name", "dob", "sex")}
     for r_, (lbl, key, wdg) in enumerate((("MRN", "mrn", "e"), ("Name (Last^First)", "name", "e"),
                                           ("DOB (YYYYMMDD)", "dob", "e"), ("Sex", "sex", "c"))):
@@ -445,7 +585,7 @@ def run_gui():
 
     # -- custom modality editor (shown by "+ Custom")
     cust_holder = ttk.Frame(t1); cust_holder.pack(fill="x")
-    cf = ttk.LabelFrame(cust_holder, text="Custom modality", padding=(10, 6))
+    cf = ttk.LabelFrame(cust_holder, text="CUSTOM MODALITY", padding=(10, 6))
     cv_code, cv_name, cv_proc = tk.StringVar(), tk.StringVar(), tk.StringVar()
     crow = ttk.Frame(cf); crow.pack(fill="x")
     for lbl, var, wd in (("Code", cv_code, 8), ("Name", cv_name, 24), ("Procedure (CODE^Description)", cv_proc, 30)):
@@ -483,14 +623,14 @@ def run_gui():
 
     # -- step 3: send bar
     sb_ = ttk.Frame(t1, padding=(0, 8, 0, 4)); sb_.pack(fill="x")
-    ttk.Label(sb_, text="3  Send", style="Step.TLabel").pack(side="left", padx=(0, 10))
+    ttk.Label(sb_, text="SEND", style="Section.TLabel").pack(side="left", padx=(0, 10))
     typ = ttk.Combobox(sb_, values=list(GENERATORS), state="readonly", width=20)
     typ.set(S["msg_type"] if S["msg_type"] in GENERATORS else ORM_KEY); typ.pack(side="left")
     host = tk.StringVar(value=S["host"]); port = tk.StringVar(value=S["port"])
     ttk.Label(sb_, text="Host").pack(side="left", padx=(10, 4)); ttk.Entry(sb_, textvariable=host, width=15).pack(side="left")
     ttk.Label(sb_, text="Port").pack(side="left", padx=(8, 4)); ttk.Entry(sb_, textvariable=port, width=6).pack(side="left")
     ttk.Button(sb_, text="Generate", command=lambda: generate()).pack(side="left", padx=(10, 0))
-    ttk.Button(sb_, text="Send", command=lambda: send()).pack(side="left", padx=4)
+    ttk.Button(sb_, text="Send", style="Accent.TButton", command=lambda: send()).pack(side="left", padx=4)
     regen = tk.BooleanVar(value=bool(S["regen_on_send"]))
     ttk.Checkbutton(sb_, text="New message on each Send", variable=regen).pack(side="left", padx=6)
     ttk.Button(sb_, text="Decode", command=lambda: (put(din, ed.get("1.0", "end")), do_decode(), nb.select(t3))
@@ -537,13 +677,16 @@ def run_gui():
             try:
                 r = mllp_send(h, p, msg); code = field(r, "MSA", 1) or "?"
                 ok = code in ("AA", "CA")
-                q.put(lambda: (put(resp, r), set_status(f"ACK {code}", "ok" if ok else "err")))
+                q.put(lambda: (put(resp, r), set_status(f"ACK {code}", "ok" if ok else "err"),
+                               activity(f"{field(msg, 'MSH', 9).split('^')[0]} sent to {h}:{p}: ACK {code}")))
             except Exception as e:
-                q.put(lambda e=e: (put(resp, f"ERROR: {e}"), set_status("Not delivered", "err")))
+                q.put(lambda e=e: (put(resp, f"ERROR: {e}"), set_status("Not delivered", "err"),
+                                   activity(f"Not delivered to {h}:{p}: {e}")))
         threading.Thread(target=work, daemon=True).start()
 
     # ===== Worklist tab: DICOM modality-worklist style queue of scheduled orders =====
-    tw = ttk.Frame(nb, padding=(8, 6)); nb.insert(0, tw, text="Worklist")
+    tw = ttk.Frame(pages, padding=(16, 12)); nb.insert(0, tw, "Worklist", icon="☰", title="HL7 Worklist",
+                                                    sub="Schedule imaging orders, send them to the RIS / worklist broker over MLLP and track each ACK")
     PRIORITY = {"Routine": "R", "ASAP": "A", "Stat": "S"}
     PRIO_NAME = {v: k for k, v in PRIORITY.items()}
     orders = {}            # tree item id -> order dict
@@ -552,7 +695,7 @@ def run_gui():
     tb = ttk.Frame(tw); tb.pack(fill="x", pady=(0, 4))
     ttk.Button(tb, text="Send selected", command=lambda: send_orders(list(tree.selection()), "Select one or more orders first.")
                ).pack(side="left")
-    ttk.Button(tb, text="Send all scheduled", command=lambda: send_orders(
+    ttk.Button(tb, text="Send all scheduled", style="Accent.TButton", command=lambda: send_orders(
         [i for i in tree.get_children() if orders[i]["status"] == "Scheduled"], "There are no scheduled orders to send.")
                ).pack(side="left", padx=4)
     ttk.Button(tb, text="Remove", command=lambda: remove_sel()).pack(side="left")
@@ -563,19 +706,19 @@ def run_gui():
 
     wpw = ttk.PanedWindow(tw, orient="horizontal"); wpw.pack(fill="both", expand=True)
     # -- left: new order form
-    nf = ttk.LabelFrame(wpw, text="New order", padding=(10, 6)); wpw.add(nf, weight=0)
+    nf = ttk.LabelFrame(wpw, text="NEW ORDER", padding=(10, 6)); wpw.add(nf, weight=0)
     wp = {k: tk.StringVar() for k in ("mrn", "name", "dob", "sex")}
     def wrandom_pat():
         for k, v in random_patient().items(): wp[k].set(v)
     rows_ = [("Patient", None), ("MRN", "mrn"), ("Name (Last^First)", "name"), ("DOB (YYYYMMDD)", "dob"), ("Sex", "sex")]
     for i, (lbl, key) in enumerate(rows_):
-        if key is None: ttk.Label(nf, text=lbl, style="Step.TLabel").grid(row=i, column=0, columnspan=2, sticky="w"); continue
+        if key is None: ttk.Label(nf, text=lbl.upper(), style="Section.TLabel").grid(row=i, column=0, columnspan=2, sticky="w"); continue
         ttk.Label(nf, text=lbl).grid(row=i, column=0, sticky="w", pady=2)
         (ttk.Combobox(nf, textvariable=wp[key], values=["M", "F", "O", "U"], state="readonly", width=4) if key == "sex"
-         else ttk.Entry(nf, textvariable=wp[key], width=32)).grid(row=i, column=1, sticky="w" if key == "sex" else "ew",
+         else ttk.Entry(nf, textvariable=wp[key], width=24)).grid(row=i, column=1, sticky="w" if key == "sex" else "ew",
                                                                   pady=2, padx=(8, 0))
     ttk.Button(nf, text="Random patient", command=wrandom_pat).grid(row=5, column=1, sticky="w", pady=(4, 8), padx=(8, 0))
-    ttk.Label(nf, text="Order", style="Step.TLabel").grid(row=6, column=0, columnspan=2, sticky="w")
+    ttk.Label(nf, text="ORDER", style="Section.TLabel").grid(row=6, column=0, columnspan=2, sticky="w")
     ttk.Label(nf, text="Modality").grid(row=7, column=0, sticky="w", pady=2)
     wmod = ttk.Combobox(nf, state="readonly", postcommand=lambda: wmod.config(values=mod_values()))
     wmod.grid(row=7, column=1, sticky="ew", pady=2, padx=(8, 0)); wmod.set("Random")
@@ -589,7 +732,7 @@ def run_gui():
     wprio.grid(row=11, column=1, sticky="w", pady=2, padx=(8, 0))
     ttk.Button(nf, text="+ Custom modality", command=lambda: (nb.select(t1), toggle_custom(True))
                ).grid(row=12, column=1, sticky="w", pady=(4, 0), padx=(8, 0))
-    ttk.Button(nf, text="Add to worklist", command=lambda: add_from_form()).grid(row=13, column=0, columnspan=2, sticky="ew", pady=(12, 4))
+    ttk.Button(nf, text="Add to worklist", style="Accent.TButton", command=lambda: add_from_form()).grid(row=13, column=0, columnspan=2, sticky="ew", pady=(12, 4))
     ttk.Button(nf, text="Add 5 random orders", command=lambda: add_random(5)).grid(row=14, column=0, columnspan=2, sticky="ew")
     werr = ttk.Label(nf, text="", style="Err.TLabel", wraplength=260); werr.grid(row=15, column=0, columnspan=2, sticky="w", pady=(6, 0))
     nf.columnconfigure(1, weight=1)
@@ -610,11 +753,11 @@ def run_gui():
     # -- right: worklist table, then the selected order's message and ACK
     rpw = ttk.PanedWindow(wpw, orient="vertical"); wpw.add(rpw, weight=1)
     tf = ttk.Frame(rpw); rpw.add(tf, weight=3)
-    cols = (("status", "Status", 90), ("acc", "Accession #", 100), ("patient", "Patient", 140), ("mrn", "MRN", 70),
-            ("mod", "Modality", 70), ("proc", "Procedure", 190), ("sched", "Scheduled", 120), ("prio", "Priority", 70))
+    cols = (("status", "Status", 78), ("acc", "Accession #", 92), ("patient", "Patient", 120), ("mrn", "MRN", 58),
+            ("mod", "Modality", 66), ("proc", "Procedure", 170), ("sched", "Scheduled", 112), ("prio", "Priority", 62))
     tree = ttk.Treeview(tf, columns=[c_[0] for c_ in cols], show="headings", selectmode="extended")
     for key, title, width in cols:
-        tree.heading(key, text=title); tree.column(key, width=width, minwidth=50, stretch=key in ("patient", "proc"))
+        tree.heading(key, text=title); tree.column(key, width=px(width), minwidth=px(50), stretch=key in ("patient", "proc"))
     tsb = ttk.Scrollbar(tf, command=tree.yview); tree.config(yscrollcommand=tsb.set)
     tree.pack(side="left", fill="both", expand=True); tsb.pack(side="right", fill="y")
     df = ttk.Frame(rpw); rpw.add(df, weight=2)
@@ -624,7 +767,8 @@ def run_gui():
     ttk.Label(df, text="ACK").grid(row=0, column=1, sticky="w", pady=(6, 2), padx=(6, 0))
     f, wmsg = box(df, 7); f.grid(row=1, column=0, sticky="nsew")
     f, wack = box(df, 7); f.grid(row=1, column=1, sticky="nsew", padx=(6, 0))
-    theme_hooks.append(lambda c: [tree.tag_configure(t_, foreground=c[t_]) for t_ in ("busy", "ok", "err")])
+    theme_hooks.append(lambda c: [tree.tag_configure(t_, background=c[b_], foreground=c["window_text"])
+                                  for t_, b_ in (("busy", "modified_back"), ("ok", "sent_back"), ("err", "failed_back"))])
 
     def fmt_sched(s): return f"{s[0:4]}-{s[4:6]}-{s[6:8]} {s[8:10]}:{s[10:12]}" if len(s) >= 12 else s
     def row(o): return (o["status"], o["acc"], o["patient"].replace("^", ", "), o["mrn"], o["mod"], o["proc"],
@@ -703,8 +847,10 @@ def run_gui():
         persist()
         for i in ids: orders[i].update(status="Sending…", tag="busy"); refresh_row(i)
         update_note()
+        activity(f"Sending {len(ids)} order{'s' if len(ids) != 1 else ''} to {h}:{p}")
         def finish(i, status, tag, ack_text):
             orders[i].update(status=status, tag=tag, ack=ack_text); refresh_row(i); update_note()
+            activity(f"{orders[i]['acc']} ({orders[i]['mod']}) to {h}:{p}: {status}")
         def work():
             for i in ids:
                 try:
@@ -717,7 +863,9 @@ def run_gui():
     wrandom_pat(); wrefresh_procs(); wsched.set(next_slot()); update_note()
 
     # ===== Tab 2: listener =====
-    t2 = ttk.Frame(nb); nb.add(t2, text="Receive (Listener)")
+    t2 = ttk.Frame(pages, padding=(16, 12)); nb.add(t2, "Receive (Listener)", icon="⭳", rail_label="Receive",
+                                              title="Receive",
+                                              sub="Listen for HL7 messages over MLLP and answer each one with an ACK")
     r = ttk.Frame(t2); r.pack(fill="x", pady=4)
     lport = tk.StringVar(value=S["listen_port"]); ack = tk.StringVar(value=S["ack"])
     ttk.Label(r, text="Port").pack(side="left", padx=4); ttk.Entry(r, textvariable=lport, width=7).pack(side="left")
@@ -726,36 +874,42 @@ def run_gui():
     def on_msg(addr, msg, a):
         state["last"] = msg
         m = field(msg, "OBR", 24); extra = f" (modality {m})" if m and field(msg, "MSH", 9).startswith("ORM") else ""
-        q.put(lambda: (log.insert("end", f"=== {dt.datetime.now():%H:%M:%S} from {addr}{extra} ===\n{msg.replace(chr(13), chr(10))}\n--- ACK sent ---\n{a.replace(chr(13), chr(10))}\n"), log.see("end")))
+        q.put(lambda: (log.insert("end", f"=== {dt.datetime.now():%H:%M:%S} from {addr}{extra} ===\n{msg.replace(chr(13), chr(10))}\n--- ACK sent ---\n{a.replace(chr(13), chr(10))}\n"), log.see("end"), activity(f"Received {field(msg, 'MSH', 9).split('^')[0] or 'message'} from {addr}{extra}, ACK {a.split('MSA|')[-1][:2]} sent")))
     def toggle():
         if state["listener"]:
             state["listener"].stop(); state["listener"] = None; btn.config(text="Start"); lstat.config(text="Stopped")
+            activity("Listener stopped")
         else:
             try: persist(); state["listener"] = Listener(int(lport.get()), on_msg, ack.get())
             except (OSError, ValueError) as e: lstat.config(text=f"Error: {e}"); return
-            btn.config(text="Stop"); lstat.config(text=f"Listening on {lport.get()}")
-    btn = ttk.Button(r, text="Start", command=toggle); btn.pack(side="left", padx=8)
+            btn.config(text="Stop"); lstat.config(text=f"Listening on {lport.get()}"); activity(f"Listening on port {lport.get()}")
+    btn = ttk.Button(r, text="Start", style="Accent.TButton", command=toggle); btn.pack(side="left", padx=8)
     ack.trace_add("write", lambda *_: state["listener"] and setattr(state["listener"], "ack_code", ack.get()))
     ttk.Button(r, text="Decode last", command=lambda: (put(din, state["last"]), do_decode(), nb.select(t3))).pack(side="left")
     ttk.Button(r, text="Clear", command=lambda: log.delete("1.0", "end")).pack(side="left", padx=4)
     f, log = box(t2, 30); f.pack(fill="both", expand=True)
 
     # ===== Tab 3: decode =====
-    t3 = ttk.Frame(nb); nb.add(t3, text="Decode")
+    t3 = ttk.Frame(pages, padding=(16, 12)); nb.add(t3, "Decode", icon="⌕", title="Decode",
+                                              sub="Paste any HL7 v2 message to see every segment and field by name")
     ttk.Label(t3, text="Paste HL7 message").pack(anchor="w"); f, din = box(t3, 10); f.pack(fill="both", expand=True)
     def do_decode(): put(dout, decode(din.get("1.0", "end")))
-    ttk.Button(t3, text="Decode", command=do_decode).pack(anchor="w", pady=4)
+    ttk.Button(t3, text="Decode", style="Accent.TButton", command=do_decode).pack(anchor="w", pady=4)
     f, dout = box(t3, 20); f.pack(fill="both", expand=True)
 
+    def status_tick():
+        lst = f"Listening on {lport.get()}" if state["listener"] else "Listener stopped"
+        s_left.config(text=f"{APP_NAME} {APP_VERSION}  \u00b7  Developed by {APP_AUTHOR}")
+        s_right.config(text=f"Send to {host.get().strip()}:{port.get().strip()}     {lst}     Theme: {theme_var.get()}")
     def poll():
         while not q.empty(): q.get()()
-        root.after(100, poll)
+        status_tick(); root.after(250, poll)
     def persist():
         save_settings({"host": host.get().strip(), "port": port.get().strip(), "listen_port": lport.get().strip(),
                        "ack": ack.get(), "msg_type": typ.get(), "theme": theme_var.get(),
                        "modality": mod_code() or "Random", "regen_on_send": regen.get(),
                        "custom_modalities": CUSTOM_MODALITIES,
-                       "size": f"{root.winfo_width()}x{root.winfo_height()}"})
+                       "window_size": f"{root.winfo_width()}x{root.winfo_height()}"})
     def on_close():
         persist()
         if state["listener"]:
@@ -764,17 +918,17 @@ def run_gui():
         root.destroy()
     root.protocol("WM_DELETE_WINDOW", on_close)
 
-    # Menu bar: File / View > Themes > Light, Dark / Help > About
-    mb = tk.Menu(root)
-    fm = tk.Menu(mb, tearoff=0); fm.add_command(label="Exit", command=on_close); mb.add_cascade(label="File", menu=fm)
-    vm = tk.Menu(mb, tearoff=0); tm = tk.Menu(vm, tearoff=0)
+    # Rail footer: Settings (theme menu) and About, as in Dicom Flow
+    tm = tk.Menu(root, tearoff=0)
     for n in THEMES:
         tm.add_radiobutton(label=n, variable=theme_var, value=n, command=lambda: (apply_theme(theme_var.get()), persist()))
-    vm.add_cascade(label="Themes", menu=tm); mb.add_cascade(label="View", menu=vm)
-    hm = tk.Menu(mb, tearoff=0)
-    hm.add_command(label="About", command=lambda: messagebox.showinfo(
-        f"About {APP_NAME}", f"{APP_NAME}\nVersion {APP_VERSION}\nDeveloped by {APP_AUTHOR}"))
-    mb.add_cascade(label="Help", menu=hm); root.config(menu=mb)
+    tm.add_separator(); tm.add_command(label="Exit", command=on_close)
+    def show_about():
+        messagebox.showinfo(f"About {APP_NAME}", f"{APP_NAME}\nVersion {APP_VERSION}\nDeveloped by {APP_AUTHOR}")
+    foot = [rail_item(rail_foot, "\u2699", "Settings", lambda: tm.tk_popup(root.winfo_pointerx(), root.winfo_pointery())),
+            rail_item(rail_foot, "\u24d8", "About", show_about)]
+    for it in foot: it["page"] = None
+    rail_items.extend(foot)
 
     refresh_procs(); generate(); apply_theme(theme_var.get()); nb.select(tw)
     if "--demo-custom" in sys.argv: toggle_custom(True)

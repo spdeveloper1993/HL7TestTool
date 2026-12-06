@@ -22,7 +22,7 @@ All data in the screenshots is randomly generated test data.
 | ![Worklist tab](docs/screenshots/worklist.png) | ![Message flow tab](docs/screenshots/message-flow.png) |
 | **Custom modality**: add your own modality code, name and procedures | **Receive (Listener)**: every incoming message and the ACK sent back |
 | ![Adding a custom modality](docs/screenshots/custom-modality.png) | ![Receive tab](docs/screenshots/receive.png) |
-| **Decode**: any HL7 v2 message, field by field with names | **Dark theme** (View > Themes) |
+| **Decode**: any HL7 v2 message, field by field with names | **Flow Dark theme** (Settings in the left rail) |
 | ![Decode tab](docs/screenshots/decode.png) | ![Worklist tab in the dark theme](docs/screenshots/worklist-dark.png) |
 
 ## Features
@@ -34,7 +34,7 @@ All data in the screenshots is randomly generated test data.
 | **Receive (Listener)** | MLLP listener on a chosen port; logs every received message and answers with an **ACK** (AA, AE or AR, switchable while running). *Decode last* opens the last message in the decoder. |
 | **Decode** | Paste any HL7 v2 message: shows message type, control ID, version and every segment / field with its name (MSH, EVN, PID, PV1, ORC, OBR, OBX, MSA). |
 
-- Light and dark theme (View > Themes); host, ports, ACK code, message type, theme and window size are remembered in
+- Styled like Dicom Flow: navy navigation rail, page header, activity line and status bar, with the same 8 colour themes (Flow Light, Flow Dark, Ocean, Forest, Sunset, Graphite, Midnight, High Contrast) under **Settings** in the rail. Host, ports, ACK code, message type, theme and window size are remembered in
   `%APPDATA%\HL7TestTool\settings.json`.
 - Test data only: patients, IDs and phone numbers are randomly generated - never use the tool to send real patient
   data over unencrypted MLLP.
@@ -54,7 +54,7 @@ python hl7_tool.py --selftest   # generate + parse every message type, MLLP loop
 (artifact `HL7TestTool-Setup`) and to [Releases](../../releases) when published.
 
 **Build it yourself** (Windows): install Python 3.8+ (64-bit) and [Inno Setup](https://jrsoftware.org/isdl.php) 6.3+,
-then run `build.bat`. Output: `installer_out\HL7TestTool-Setup-1.2.0.exe`.
+then run `build.bat`. Output: `installer_out\HL7TestTool-Setup-1.3.0.exe`.
 
 The installer (run as administrator):
 

@@ -2,7 +2,7 @@
   #error Inno Setup 6.3 or newer is required (built-in file download + x64compatible).
 #endif
 #define AppName "HL7 Test Tool"
-#define AppVer "1.2.0"
+#define AppVer "1.3.0"
 #define VCUrl "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 
 [Setup]
