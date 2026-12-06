@@ -10,6 +10,21 @@ library only, Tkinter GUI) - a single file, [`hl7_tool.py`](hl7_tool.py).
 > coding assistant, with SP defining the features, testing and deciding every change. See
 > [How it was built](#how-it-was-built).
 
+![Worklist tab: scheduled imaging orders with their status, and the selected order's HL7 message and ACK](docs/screenshots/worklist.png)
+
+## Screenshots
+
+All data in the screenshots is randomly generated test data.
+
+| | |
+|---|---|
+| **Worklist**: orders move Scheduled → Sending → ACK AA; failed ones turn red | **Message flow**: the HIS → RIS → Worklist → Modality → PACS picture shows the message and its ACK |
+| ![Worklist tab](docs/screenshots/worklist.png) | ![Message flow tab](docs/screenshots/message-flow.png) |
+| **Custom modality**: add your own modality code, name and procedures | **Receive (Listener)**: every incoming message and the ACK sent back |
+| ![Adding a custom modality](docs/screenshots/custom-modality.png) | ![Receive tab](docs/screenshots/receive.png) |
+| **Decode**: any HL7 v2 message, field by field with names | **Dark theme** (View > Themes) |
+| ![Decode tab](docs/screenshots/decode.png) | ![Worklist tab in the dark theme](docs/screenshots/worklist-dark.png) |
+
 ## Features
 
 | Tab | What it does |
